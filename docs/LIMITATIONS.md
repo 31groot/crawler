@@ -18,3 +18,15 @@ Running list, folded into the README in Phase 9.
 - **Photos pagination is unverified.** The sample profile has 1 photo, so its pagination query is unknown. `photos` (and `about`) use the capped scroll loop instead of replay.
 - **Waits between replays are mouse-only.** They contain no wheel or scroll events, so nothing we do can trigger the page's own feed loading (a wheel-based gesture was attributed a feed request live on 2026-12-03). The request pattern matches the page's own, but a reader would normally scroll too.
 - **Responses with GraphQL errors stop the crawl** instead of entering the stall ladder (Phase 1 safety rule). The ladder handles timeouts, empty pages and pages that make no progress.
+- **Gesture history across live runs** (from `logs/acct1.jsonl`; only runs with replays or gestures are listed):
+
+  | Run | Profile / section | Waits between replays |
+  |---|---|---|
+  | `20261203T155526Z`, `20261203T155650Z` | alexnazarovfilm / reels (kill-and-resume, 9 replays) | plain sleep, no gesture (before gestures existed) |
+  | `20261203T162143Z` | 100046911284829 / posts (2 replays) | **wheel** v1: scroll up, then partly back down; 2 gestures |
+  | `20261203T163903Z` | 61596822062123 / posts (stopped, 0 replays) | **wheel** v2: wheel only when not at the top; scrollY not logged; 1 gesture |
+  | `20261203T164927Z` | 61596822062123 / posts (stopped, 0 replays) | **wheel** v2 (scrollY 368→274); 1 gesture |
+  | `20261203T170015Z` | 61596822062123 / posts (6 replays, end of feed) | **mouse-only**; 6 gestures, 0 GraphQL |
+
+  All runs from `ea14974` onward use mouse-only gestures.
+- **The yt-dlp fallback contacts facebook.com without cookies.** It runs only for a video whose CDN links (DASH and progressive) have all failed. It requests the public reel page from the same IP, but not as the account.

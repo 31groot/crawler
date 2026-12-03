@@ -7,6 +7,7 @@ from pathlib import Path
 import yaml
 from playwright.async_api import BrowserContext, async_playwright
 
+from contrails.media import download_all
 from contrails.ratelimit import RunLog
 from contrails.store import rebuild, write_run_report
 from contrails.resolver import FB, SECTIONS, normalize, on_home, section_url
@@ -99,10 +100,12 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--dry-run", action="store_true", default=None)
     sub.add_parser("reextract", help="rebuild profile.json and *.jsonl from raw/ without crawling").add_argument(
         "profile", help="profile URL or output folder name")
+    sub.add_parser("media", help="download the media behind a profile's records (CDN only, no account)").add_argument(
+        "profile", help="profile URL or output folder name")
     args = ap.parse_args(argv)
 
     cfg = load_config(["config.yaml", *args.config])
-    if args.cmd == "reextract":
+    if args.cmd in ("reextract", "media"):
         try:
             key = normalize(args.profile).key
         except ValueError:
@@ -110,6 +113,9 @@ def main(argv: list[str] | None = None) -> int:
         profile_dir = Path(cfg["output_dir"]) / key
         if not (profile_dir / "raw").is_dir():
             raise SystemExit(f"no raw captures in {profile_dir}")
+        if args.cmd == "media":
+            print(json.dumps({"profile": key, **asyncio.run(download_all(profile_dir))}))
+            return 0
         counts = rebuild(profile_dir)
         print(json.dumps({"profile": key, **counts, "status": write_run_report(profile_dir)["status"]}))
         return 0

@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from enum import Enum
 from pathlib import Path
 from typing import Callable
-from urllib.parse import parse_qsl, urlencode
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from playwright.async_api import BrowserContext, Page, Playwright, async_playwright
 
@@ -330,7 +330,10 @@ class BrowserSource:
         self.log("idle_gesture", section=self.section, seconds=round(seconds, 2),
                  events=[{"event": e["event"], "at_s": round(e["t"] - start, 3)} for e in events],
                  scroll_y_before=scroll_before, scroll_y_after=scroll_after, page_requests=len(seen),
-                 graphql_after_our_scroll=ours, graphql_page_initiated=page_own, requests=annotated[:30])
+                 graphql_after_our_scroll=ours, graphql_page_initiated=page_own,
+                 non_graphql=[{"type": r["type"], "path": urlsplit(r["url"]).netloc + urlsplit(r["url"]).path,
+                               "at_s": r["at_s"]} for r in annotated if "/api/graphql/" not in r["url"]],
+                 requests=annotated[:30])
         if ours:  # a GraphQL request after a wheel event we sent means our gesture is visible to the data layer
             raise StopCrawl(f"idle gesture scroll triggered page GraphQL requests: {ours}")
 
