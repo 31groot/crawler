@@ -215,3 +215,53 @@ def test_action_cap_is_a_hard_stop(tmp_path):
     asyncio.run(lim.acquire("scroll", "b"))
     with pytest.raises(StopCrawl, match="action cap"):
         asyncio.run(lim.acquire("replay", "c"))
+
+
+class _QuietCap:
+    def __init__(self, busy: bool):
+        self.busy, self.templates = busy, {}
+        self.last_pagination_at = 0.0  # no pagination request yet
+
+    async def drain(self):
+        pass
+
+
+def _quiet_source(busy: bool):
+    from contrails.worker import BrowserSource
+    src = BrowserSource.__new__(BrowserSource)
+    src.cap, src.section, src.query = _QuietCap(busy), "posts", "Q"
+    src.log = lambda *a, **k: None
+    return src
+
+
+def test_wait_quiet_returns_once_page_is_quiet(monkeypatch):
+    import contrails.worker as w
+    monkeypatch.setattr(w, "QUIET_S", 0.6)
+    monkeypatch.setattr(w, "QUIET_MAX_S", 3.0)
+    src = _quiet_source(busy=False)
+
+    async def run():
+        src.cap.last_pagination_at = asyncio.get_running_loop().time()  # a request just now, then silence
+        await src.wait_quiet()
+    asyncio.run(run())
+
+
+def test_wait_quiet_stops_if_page_never_settles(monkeypatch):
+    import contrails.worker as w
+    monkeypatch.setattr(w, "QUIET_S", 0.6)
+    monkeypatch.setattr(w, "QUIET_MAX_S", 1.5)
+    src = _quiet_source(busy=True)
+
+    async def run():
+        async def keep_loading():
+            while True:
+                src.cap.last_pagination_at = asyncio.get_running_loop().time()
+                await asyncio.sleep(0.2)
+        src.cap.last_pagination_at = asyncio.get_running_loop().time()
+        t = asyncio.ensure_future(keep_loading())
+        try:
+            await src.wait_quiet()
+        finally:
+            t.cancel()
+    with pytest.raises(StopCrawl, match="kept sending"):
+        asyncio.run(run())

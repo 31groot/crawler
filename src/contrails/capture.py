@@ -75,6 +75,7 @@ class Capture:
         self.page_info: dict | None = None  # latest page_info of the current section
         self.results: dict[str | None, PageResult] = {}  # request cursor -> result, current section
         self.about_subpages: list[dict] = []  # links from the latest About overview
+        self.last_pagination_at: float = 0.0  # loop time of the newest pagination request (sent or answered)
         self._tasks: set[asyncio.Task] = set()
 
     def set_section(self, section: str) -> None:
@@ -89,6 +90,7 @@ class Capture:
 
     def attach(self, page: Page) -> None:
         self.page = page
+        page.on("request", self._on_request)
         page.on("response", lambda r: self._spawn(self._on_response(r)))
         page.on("requestfinished", lambda r: self._spawn(self._on_finished(r)))
         page.on("requestfailed", self._on_failed)
@@ -146,6 +148,13 @@ class Capture:
             self.log("warning", what=reason, errors=str(errs)[:500])
             self.stop_reason = self.stop_reason or reason
 
+    def _mark_pagination(self) -> None:
+        self.last_pagination_at = asyncio.get_running_loop().time()
+
+    def _on_request(self, req: Request) -> None:
+        if "/api/graphql/" in req.url and req.headers.get("x-fb-friendly-name") == PAGINATION_QUERY.get(self.section):
+            self._mark_pagination()
+
     async def _after_save(self, req: Request, url: str, meta: dict, body: bytes, post: str | None) -> None:
         """Append records (dedup by id), then note page_info and the per-cursor result for the paging loop."""
         friendly = meta.get("fb_api_req_friendly_name", "")
@@ -163,6 +172,7 @@ class Capture:
             if pi:
                 self.page_info = last_pi = pi
         if friendly and friendly == PAGINATION_QUERY.get(self.section):
+            self._mark_pagination()
             headers = {k: v for k, v in (await req.all_headers()).items() if _REPLAY_HEADERS.match(k)}
             self.templates[friendly] = {"url": url, "post_data": post, "headers": headers}
             cursor = json.loads(meta.get("variables") or "{}").get("cursor")

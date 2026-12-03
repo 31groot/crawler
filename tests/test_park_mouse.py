@@ -109,4 +109,29 @@ def test_idle_gesture_stops_crawl_if_page_sends_graphql():
                 await b.close()
             return logged
     logged = asyncio.run(run())
-    assert logged[-1][1]["graphql"] == ["LoadMore"]
+    assert logged[-1][1]["graphql_after_our_scroll"] == ["LoadMore"] and logged[-1][1]["scrolled"] is True
+
+
+TIMER_LOADER = TALL_FEED.replace("</body>", "<script>setTimeout(() => fetch('https://fb.test/api/graphql/', "
+                                 "{method: 'POST', headers: {'x-fb-friendly-name': 'PageOwn'}}), 400);</script></body>")
+
+
+def test_page_initiated_graphql_is_logged_not_stopped():
+    from contrails.worker import BrowserSource
+
+    async def run():
+        async with async_playwright() as pw:
+            b = await pw.chromium.launch(channel="chrome", headless=True)
+            page = await b.new_page(viewport={"width": 1200, "height": 800})
+            await page.route("https://fb.test/**", lambda r: r.fulfill(status=200, body="{}"))
+            src = BrowserSource.__new__(BrowserSource)
+            src.page, src.rng, src.section = page, random.Random(5), "posts"
+            logged = []
+            src.log = lambda type_, **k: logged.append((type_, k))
+            await page.set_content(TIMER_LOADER)  # at the top: the gesture sends no wheel; the page fetches by itself
+            await src.idle(2.0)
+            await b.close()
+            return logged[-1][1]
+    entry = asyncio.run(run())
+    assert entry["graphql_page_initiated"] == ["PageOwn"] and entry["graphql_after_our_scroll"] == []
+    assert entry["scrolled"] is False and entry["scroll_y_before"] == entry["scroll_y_after"] == 0

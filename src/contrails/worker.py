@@ -168,6 +168,7 @@ async def human_scroll(page: Page, rng: random.Random, log: RunLog) -> None:
 
 
 REPLAY_TIMEOUT_S = 20
+QUIET_S, QUIET_MAX_S = 8.0, 30.0
 TEMPLATE_SCROLLS = 3
 _FETCH_JS = """async ({url, body, headers}) => {
   const r = await fetch(url, {method: "POST", body, headers, credentials: "include"});
@@ -231,8 +232,23 @@ class BrowserSource:
             await settle(self.page)
             await self.cap.drain()
             await self.guard()
-        pi = self.cap.page_info or {}
+        await self.wait_quiet()
+        pi = self.cap.page_info or {}  # newest page_info: the start cursor; the template is the newest request too
         return pi.get("end_cursor"), bool(pi.get("has_next_page"))
+
+    async def wait_quiet(self) -> None:
+        """Facebook keeps loading a feed until the screen is full. Replays start only once the page has sent
+        no pagination request for QUIET_S; if that doesn't happen within QUIET_MAX_S, stop and report."""
+        loop = asyncio.get_running_loop()
+        start = loop.time()
+        while loop.time() - self.cap.last_pagination_at < QUIET_S:
+            if loop.time() - start > QUIET_MAX_S:
+                self.log("warning", what="page not quiet", section=self.section, waited_s=round(loop.time() - start, 1))
+                raise StopCrawl(f"page kept sending {self.query} for {QUIET_MAX_S}s; not starting replays")
+            await asyncio.sleep(0.5)
+        await self.cap.drain()
+        self.log("quiet", section=self.section, waited_s=round(loop.time() - start, 1),
+                 has_template=self.query in self.cap.templates)
 
     async def open(self, resume_cursor: str | None) -> tuple[str | None, bool]:
         cursor, has_next = await self._load()
@@ -269,32 +285,42 @@ class BrowserSource:
         end = loop.time() + seconds
         seen: list[dict] = []  # requests the page sends by itself while we gesture
 
+        wheel_at: float | None = None  # loop time of our first wheel event, if any
+
         def on_request(r) -> None:
             if r.url.startswith("http"):
-                seen.append({"type": r.resource_type, "url": strip_query(r.url),
+                seen.append({"type": r.resource_type, "url": strip_query(r.url), "t": loop.time(),
                              "friendly_name": r.headers.get("x-fb-friendly-name")})
 
+        scroll_before = scroll_after = None
         self.page.on("request", on_request)
         try:
+            scroll_before = int(await self.page.evaluate("window.scrollY"))
             await asyncio.sleep(seconds * self.rng.uniform(0.15, 0.35))
             if await park_mouse(self.page, self.rng):
                 # Only scroll up by what is above us: at the top, an up-wheel does nothing and the "partial
                 # down" would become a net move toward load-more (seen live: it triggered page requests).
                 up = min(self.rng.randint(120, 380), int(await self.page.evaluate("window.scrollY")))
                 if up >= 40:
+                    wheel_at = loop.time()
                     await self.page.mouse.wheel(0, -up)
                     await asyncio.sleep(self.rng.uniform(0.6, 1.8))
                     await self.page.mouse.wheel(0, int(up * self.rng.uniform(0.5, 0.85)))
                 await park_mouse(self.page, self.rng)
+            scroll_after = int(await self.page.evaluate("window.scrollY"))
         except Exception as e:  # a gesture problem must not break pacing
             self.log("warning", what="idle gesture failed", error=str(e)[:200])
         await asyncio.sleep(max(0.0, end - loop.time()))
         self.page.remove_listener("request", on_request)
-        graphql = [s["friendly_name"] for s in seen if "/api/graphql/" in s["url"]]
-        self.log("idle_gesture", section=self.section, seconds=round(seconds, 2), page_requests=len(seen),
-                 graphql=graphql, requests=seen[:20])
-        if graphql:  # the gesture must be invisible to Facebook's data layer; anything else is a bug to fix first
-            raise StopCrawl(f"idle gesture triggered page GraphQL requests: {graphql}")
+        graphql = [s for s in seen if "/api/graphql/" in s["url"]]
+        ours = [s["friendly_name"] for s in graphql if wheel_at is not None and s["t"] >= wheel_at]
+        page_own = [s["friendly_name"] for s in graphql if wheel_at is None or s["t"] < wheel_at]
+        self.log("idle_gesture", section=self.section, seconds=round(seconds, 2), scrolled=wheel_at is not None,
+                 scroll_y_before=scroll_before, scroll_y_after=scroll_after, page_requests=len(seen),
+                 graphql_after_our_scroll=ours, graphql_page_initiated=page_own,
+                 requests=[{k: v for k, v in s.items() if k != "t"} for s in seen[:20]])
+        if ours:  # a GraphQL request after a wheel event we sent means our gesture is visible to the data layer
+            raise StopCrawl(f"idle gesture scroll triggered page GraphQL requests: {ours}")
 
     async def recover(self, level: int) -> None:
         """Ladder rung 2: reload the section for a fresh template. Rung 3: go home first, then reload."""

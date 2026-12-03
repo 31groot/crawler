@@ -21,7 +21,7 @@ The samples are public values from the target profile. The viewing account's own
 | Posts, page 1 | `ProfileCometTimelineFeedQuery` (+ `ProfileCometTimelineListViewRootQuery` for intro tiles) | — | HTML, `posts/0000` |
 | Posts, page 2+ | `ProfileCometTimelineFeedRefetchQuery` | `28574340488905863` | `posts/0009`–`0015` |
 | About (overview, details, contact) | `ProfileCometAboutAppSectionQuery` | — | HTML of `sk=about`, and of the sub-page URLs linked from the overview (`sk=directory_basic_info`, `sk=directory_contact_info` on both profiles) |
-| Intro tiles (not extracted) | `ProfileCometTilesFeedPaginationQuery` | `29300686212907213` | (rich) posts page, sent by the page itself on load |
+| Intro tiles | `ProfileCometTimelineListViewRootQuery` (HTML, first tiles) and `ProfileCometTilesFeedPaginationQuery` (`29300686212907213`, the rest) | — / `29300686212907213` | posts page; the page sends the pagination query itself on load. `page_info.end_cursor` is a tile name (e.g. `"contact_info"`) |
 | Photos, page 1 | `ProfileCometTopAppSectionQuery` | — | HTML, `photos/0000` |
 | Tab list (not content) | `ProfileCometAppSectionFeedRootQuery` / `…PaginationQuery` | `29303410245976720` / `29575575392059494` | lists the profile's tabs; `about/0004` also re-delivers the reels block |
 
@@ -54,6 +54,8 @@ Base: `ProfileCometHeaderQuery` → `data.user.profile_header_renderer.user`, wr
 | About fields | `ProfileCometAboutAppSectionQuery` → `data.user.about_app_sections.nodes[0].activeCollections.nodes[].style_renderer.profile_field_sections[].profile_fields.nodes[].{field_type,title.text}` | `category` / `"Personal blog"` |
 | About sub-pages | `…about_app_sections.nodes[0].all_collections.nodes[].{name,url}` | Category, Details (`sk=directory_basic_info`), Contact info (`sk=directory_contact_info`); **(rich)** Intro, Category, Details, Links, Contact info |
 | About details / contact | same query and path on each sub-page; each page shows only its own fields | **(rich)** details: `ratings` "56% recommend (394 reviews)", `address` "Los Angeles, CA, United States", `business_hours` "Always open"; contact: `business_messenger` |
+| links | intro tile with `profile_tile_sections.edges[].node.profile_tile_section_type = "LINKS"` → `…profile_tile_views.nodes[].view_style_renderer.view.profile_tile_items.nodes[].directory_tile_item_renderer.tile_item.extra_text_items[].key.ranges[].entity.external_url` (also `.web_link.url`; label in `.key.text`) | **(rich)** `https://hoo.be/johnnyvalentinee` ("hoo.be"), `https://staryo.com/johnnyvalentine/message` |
+| intro tile types | `profile_tile_sections.edges[].node.profile_tile_section_type` | **(rich)** `BASIC_INFO`, `LINKS`, `COMMUNITY`, `CONTACT_INFO`, `PHOTOS`; sample: `CONTACT_INFO`, `PHOTOS`. **No tile carries a friend count** on either profile |
 | Intro tiles | `ProfileCometTimelineListViewRootQuery` → `data.user.profile_tile_sections.edges[].node.profile_tile_section_type` | `CONTACT_INFO`, `PHOTOS` |
 
 ## 4. Reels
@@ -115,6 +117,15 @@ Shorthands:
 - `url`: the photo page
 - `pageItems.page_info.has_next_page` = `false` (1 photo, the profile picture)
 
+### 6b. Intro-tile photos (posts page)
+Tile `profile_tile_section_type = "PHOTOS"` → `…profile_tile_views.nodes[].view_style_renderer.view.profile_tile_items.nodes[].node`, with `__typename = "Photo"`:
+- `id` = `1689867469253613`
+- `viewer_image.{uri,width,height}` = 896×1200
+- `owner.id`
+- no photo-page URL in the tile; the extractor builds `https://www.facebook.com/photo/?fbid=<id>`
+
+**(rich)** 9 photos (the tile shows a preview, not the whole album); sample: 1. These go into `photos.jsonl`, deduplicated with the photos-tab records.
+
 ## 7. Pagination and end of feed
 
 | Feed | page_info location | Chain verified | End reached? |
@@ -155,8 +166,8 @@ Shorthands:
 - **Friend count.** Both captured profiles are in professional mode and show only followers and following, as rounded strings. A personal profile's friends count is unseen.
 - **Photos pagination** (§6). The sample has 1 photo, and the rich profile's photos tab wasn't captured.
 - **Videos tab.** Neither profile has one.
-- **The About "Links" sub-page** (listed on the rich profile, not loaded).
-- **Intro tiles** (`ProfileCometTilesFeedPaginationQuery`): captured but not inspected or extracted.
+- **The About "Links" sub-page** was not loaded, but its links come from the LINKS intro tile (§3).
+- **Intro tiles:** inspected. Links and photos are extracted (§3, §6b). `BASIC_INFO`, `COMMUNITY` and `CONTACT_INFO` duplicate About fields and aren't extracted separately. No friend count is present.
 
 **Not available from Facebook at all:**
 - exact share and play counts for reels (rounded strings only)
