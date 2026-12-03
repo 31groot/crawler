@@ -28,3 +28,31 @@ def test_parks_in_empty_gutter():
 def test_reports_when_no_empty_spot():
     ok, _ = asyncio.run(_park(ALL_LINKS))
     assert ok is False
+
+
+TALL_FEED = ("<body style='margin:0'><a href='#' style='display:block;width:80vw;height:6000px'>feed</a>"
+             "<script>window.__reqs = 0; const f = window.fetch; window.fetch = (...a) => { window.__reqs++; return f(...a); };"
+             "</script></body>")
+
+
+def test_idle_gesture_drifts_up_without_requests():
+    from contrails.ratelimit import RunLog
+    from contrails.worker import BrowserSource
+
+    async def run():
+        async with async_playwright() as pw:
+            b = await pw.chromium.launch(channel="chrome", headless=True)
+            page = await b.new_page(viewport={"width": 1200, "height": 800})
+            requests = []
+            page.on("request", lambda r: requests.append(r.url))
+            await page.set_content(TALL_FEED)
+            await page.evaluate("window.scrollTo(0, 3000)")
+            src = BrowserSource.__new__(BrowserSource)  # only idle() is exercised
+            src.page, src.rng, src.log = page, random.Random(5), lambda *a, **k: None
+            await src.idle(3.0)
+            y = await page.evaluate("window.scrollY")
+            hovered = await page.evaluate("document.querySelector(':hover:not(html):not(body)')?.tagName ?? ''")
+            await b.close()
+            return y, hovered, requests
+    y, hovered, requests = asyncio.run(run())
+    assert 2500 <= y < 3000 and hovered == "" and requests == []  # net drift is upward, never toward load-more

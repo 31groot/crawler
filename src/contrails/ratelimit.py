@@ -52,8 +52,9 @@ class RateLimiter:
         x = self.rng.lognormvariate(math.log(c["median_wait_s"]), WAIT_SIGMA)
         return min(max(x, c["min_wait_s"]), c["max_wait_s"])
 
-    async def acquire(self, kind: str, target: str, factor: float = 1.0) -> None:
+    async def acquire(self, kind: str, target: str, factor: float = 1.0, during=None) -> None:
         """Wait a human-like pause (times `factor`), then record the action.
+        `during(seconds)`, if given, fills the pause (e.g. idle mouse movement) instead of a plain sleep.
         Raises StopCrawl instead of sleeping through a cap."""
         now = time.time()
         hour = sum(1 for t in self.actions if now - t < 3600)
@@ -63,7 +64,7 @@ class RateLimiter:
             raise StopCrawl(f"rate cap reached ({hour}/hour, {day}/day)")
         planned = self.draw() * factor
         t0 = time.monotonic()
-        await self.sleep(planned)
+        await (during or self.sleep)(planned)
         actual = time.monotonic() - t0
         self.waits.append(actual)
         self.log("wait", planned_s=round(planned, 2), actual_s=round(actual, 2), before=kind, factor=factor)

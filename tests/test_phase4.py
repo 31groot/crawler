@@ -182,3 +182,16 @@ def test_page_cap_keeps_cursor_for_next_run(tmp_path):
     assert (st["cursor"], st["status"]) == ("c3", "running")
     src = FakeSource(store, PAGES)
     assert _run(src, ckpt, lim, log) == "end of feed" and src.calls == [3, 4, 5]
+
+
+def test_replay_waits_are_filled_by_idle_gestures(tmp_path):
+    log, lim, ckpt, store = _env(tmp_path)
+    src = FakeSource(store, PAGES)
+    idles = []
+
+    async def idle(seconds):
+        idles.append(seconds)
+
+    src.idle = idle
+    assert _run(src, ckpt, lim, log) == "end of feed"
+    assert len(idles) == len(src.calls) == 5 and all(3 <= s <= 10 for s in idles)

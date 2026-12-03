@@ -260,6 +260,25 @@ class BrowserSource:
         await self.guard()
         return self.cap.results.pop(cursor, None)
 
+    async def idle(self, seconds: float) -> None:
+        """Fill a replay wait like a reader: mouse drifts in the empty gutter, small scroll up then partly back.
+
+        Net movement is upward, so the page never reaches its own load-more trigger (no extra requests).
+        """
+        loop = asyncio.get_running_loop()
+        end = loop.time() + seconds
+        try:
+            await asyncio.sleep(seconds * self.rng.uniform(0.15, 0.35))
+            if await park_mouse(self.page, self.rng):
+                up = self.rng.randint(120, 380)
+                await self.page.mouse.wheel(0, -up)
+                await asyncio.sleep(self.rng.uniform(0.6, 1.8))
+                await self.page.mouse.wheel(0, int(up * self.rng.uniform(0.5, 0.85)))
+                await park_mouse(self.page, self.rng)
+        except Exception as e:  # a gesture problem must not break pacing
+            self.log("warning", what="idle gesture failed", error=str(e)[:200])
+        await asyncio.sleep(max(0.0, end - loop.time()))
+
     async def recover(self, level: int) -> None:
         """Ladder rung 2: reload the section for a fresh template. Rung 3: go home first, then reload."""
         self.log("recovery_attempt", section=self.section, level=level)
@@ -284,7 +303,8 @@ async def paginate(source, ckpt: Checkpoint, limiter: RateLimiter, log: RunLog, 
             return "page cap reached"
         if items_seen() >= max_items:
             return "item cap reached"
-        await limiter.acquire("replay", f"{section} page", factor=2.0 if level == 1 else 1.0)
+        await limiter.acquire("replay", f"{section} page", factor=2.0 if level == 1 else 1.0,
+                              during=getattr(source, "idle", None))
         res = await source.next_page(cursor)
         st = ckpt.get(section)
         progressed = res is not None and (res.new_items > 0 or not res.has_next or res.end_cursor != cursor)
@@ -406,7 +426,10 @@ async def crawl_sections(cfg: dict, account: str, ref: ProfileRef, sections: lis
             if reason == "finished" and cap.stop_reason:  # signal raised by a late response
                 reason = cap.stop_reason
             summary = {
-                "reason": reason, "sections": results, "checkpoint": ckpt.all(), "actions": len(limiter.waits),
+                # checkpoint rows are resume bookkeeping; item totals come from the JSONL files (cli adds "totals")
+                "reason": reason, "sections": results,
+                "checkpoint": [{k: v for k, v in row.items() if k != "items"} for row in ckpt.all()],
+                "actions": len(limiter.waits),
                 "requests": cap.requests, "blocked_media": cap.blocked, "raw_saved": cap.saved, "items_seen": len(cap.item_ids),
                 "wait_s": {"min": percentile(limiter.waits, 0), "median": percentile(limiter.waits, 0.5),
                            "p90": percentile(limiter.waits, 0.9), "max": percentile(limiter.waits, 1)},

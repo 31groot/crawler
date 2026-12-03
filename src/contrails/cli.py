@@ -139,7 +139,7 @@ def main(argv: list[str] | None = None) -> int:
         except KeyboardInterrupt:
             print(f"interrupted; progress is checkpointed in {plan['checkpoint']}. Rerun the same command to resume.")
             return 130
-        summary["records"] = rebuild(profile_dir)  # raw is the source of truth
+        summary["totals"] = rebuild(profile_dir)  # items per JSONL file, rebuilt from raw (the source of truth)
         print(json.dumps({"run_id": log.run_id, **summary}, indent=2))
         return 0 if summary["reason"] in ("finished", "item cap reached") else 1
 
