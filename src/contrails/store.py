@@ -3,7 +3,7 @@ import json
 import os
 from pathlib import Path
 
-from contrails.extractors import EXTRACTORS, extract_about, extract_profile, load_responses
+from contrails.extractors import EXTRACTORS, extract_about, extract_profile, load_responses, merge_about
 
 
 class Store:
@@ -38,13 +38,13 @@ class Store:
 
 def rebuild(profile_dir: Path) -> dict[str, int]:
     """Regenerate profile.json and every JSONL file from raw/ alone. Safe to run any time."""
-    profile, about = None, None
+    profile, abouts = None, []
     records: dict[str, list[dict]] = {kind: [] for kind in EXTRACTORS}
     for name, data in load_responses(profile_dir / "raw"):
         if profile is None and "ProfileCometHeaderQuery" in name:
             profile = extract_profile(data)
-        if about is None and "ProfileCometAboutAppSectionQuery" in name:
-            about = extract_about(data)
+        if "ProfileCometAboutAppSectionQuery" in name:
+            abouts.append(extract_about(data))
         for kind, fn in EXTRACTORS.items():
             records[kind].extend(fn(data))
 
@@ -53,6 +53,7 @@ def rebuild(profile_dir: Path) -> dict[str, int]:
         (profile_dir / f"{kind}.jsonl").unlink(missing_ok=True)
     counts = {kind: store.append(kind, recs) for kind, recs in records.items()}
     if profile is not None:
-        store.write_profile({**profile, "about": about})
+        about = merge_about(abouts)
+        store.write_profile({**profile, "bio": about.pop("bio"), "about": about})
     counts["profile"] = int(profile is not None)
     return counts

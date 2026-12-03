@@ -1,6 +1,6 @@
 # Schema (Phase 2): approved 2026-12-03
 
-Evidence comes from `output/61596822062123/raw/{reels,posts,about,photos}`, captured 2026-12-03 by `acct1`. You can reproduce any path with:
+Evidence comes from `output/61596822062123/raw/{reels,posts,about,photos}`, captured 2026-12-03 by `acct1`. A second, richer profile was captured on 2026-12-03 (Phase 4): `output/100046911284829/raw/{posts,about,about_details,about_contact}`, 7 actions. It is verified, has a cover photo, a bio and About details. Rows that this capture confirmed are marked **(rich)**. You can reproduce any path with:
 `uv run python -I scripts/keypaths.py output/61596822062123/raw/<section> --redact [--query NAME]`.
 The samples are public values from the target profile. The viewing account's own ID and name only appear as `<VIEWER>`; they are found in `CurrentUserInitialData` and in `actor_provider.current_actor` / `viewer_actor` inside feedback.
 
@@ -20,7 +20,8 @@ The samples are public values from the target profile. The viewing account's own
 | Reels, page 2+ | `ProfileCometAppCollectionReelsRendererPaginationQuery` | `29316140094704767` | `reels/0010`–`0011` |
 | Posts, page 1 | `ProfileCometTimelineFeedQuery` (+ `ProfileCometTimelineListViewRootQuery` for intro tiles) | — | HTML, `posts/0000` |
 | Posts, page 2+ | `ProfileCometTimelineFeedRefetchQuery` | `28574340488905863` | `posts/0009`–`0015` |
-| About | `ProfileCometAboutAppSectionQuery` | — | HTML, `about/0000` |
+| About (overview, details, contact) | `ProfileCometAboutAppSectionQuery` | — | HTML of `sk=about`, and of the sub-page URLs linked from the overview (`sk=directory_basic_info`, `sk=directory_contact_info` on both profiles) |
+| Intro tiles (not extracted) | `ProfileCometTilesFeedPaginationQuery` | `29300686212907213` | (rich) posts page, sent by the page itself on load |
 | Photos, page 1 | `ProfileCometTopAppSectionQuery` | — | HTML, `photos/0000` |
 | Tab list (not content) | `ProfileCometAppSectionFeedRootQuery` / `…PaginationQuery` | `29303410245976720` / `29575575392059494` | lists the profile's tabs; `about/0004` also re-delivers the reels block |
 
@@ -44,13 +45,15 @@ Base: `ProfileCometHeaderQuery` → `data.user.profile_header_renderer.user`, wr
 |---|---|---|
 | id / name / url | `U.id`, `U.name`, `U.url` | `61596822062123`, `Grand Nova Spring` |
 | profile photo | `U.profilePicLarge.uri` (also `…Medium`, `…Small`); photo page `U.profilePhoto.url` | `https://scontent…fbcdn.net/v/t39.30808-1/927202453_…` |
-| cover photo | `U.cover_photo` | `null` on this profile |
+| cover photo | `U.cover_photo` (null when absent) → `.photo.{id, url (photo page)}`, `.photo.image.{uri,width,height}`, `.focus.{x,y}`; `.photo.viewer_image` has width and height only (2048×1365) and no URI | **(rich)** `1317772393129791`, image 640×960 |
+| bio | About overview: `profile_fields.nodes[]` with `field_type = "bio"` (section `directory_bio`), text in `title.text` | **(rich)** `"I create music, short films and comedy skits…"` |
 | followers / following | `U.header_top_row.profile_user.profile_social_context.content[].text.text` | `"453K followers"`, `"0 following"`: **rounded strings** |
 | category | `U.header_top_row.profile_user.profile_intro_card.context_items.edges[].node.short_title.text` | `"Personal blog"` |
-| verified | `U.show_verified_badge_on_profile` | `false` |
+| verified | `U.show_verified_badge_on_profile` | `false`; **(rich)** `true` |
 | tabs | `U.profile_tabs.profile_user.timeline_nav_app_sections.edges[].node.{tab_key,name,url}` | about, mentions, reels_tab, photos, live_videos, friends (labelled "Followers"), map, reviews_given |
 | About fields | `ProfileCometAboutAppSectionQuery` → `data.user.about_app_sections.nodes[0].activeCollections.nodes[].style_renderer.profile_field_sections[].profile_fields.nodes[].{field_type,title.text}` | `category` / `"Personal blog"` |
-| About sub-pages | `…about_app_sections.nodes[0].all_collections.nodes[].{name,url}` | Category, Details (`sk=directory_basic_info`), Contact info (`sk=directory_contact_info`) |
+| About sub-pages | `…about_app_sections.nodes[0].all_collections.nodes[].{name,url}` | Category, Details (`sk=directory_basic_info`), Contact info (`sk=directory_contact_info`); **(rich)** Intro, Category, Details, Links, Contact info |
+| About details / contact | same query and path on each sub-page; each page shows only its own fields | **(rich)** details: `ratings` "56% recommend (394 reviews)", `address` "Los Angeles, CA, United States", `business_hours` "Always open"; contact: `business_messenger` |
 | Intro tiles | `ProfileCometTimelineListViewRootQuery` → `data.user.profile_tile_sections.edges[].node.profile_tile_section_type` | `CONTACT_INFO`, `PHOTOS` |
 
 ## 4. Reels
@@ -143,11 +146,19 @@ Shorthands:
 - About 820 KB is the real data: 10 reels plus 70 deferred chunks.
 - **Yes, video URLs are present**, three ways: `progressive_urls` (SD/HD MP4), `dash_manifests[].manifest_xml`, and the prefetch `base_url`s.
 
-## 10. Assignment fields NOT found
-- **Bio:** not in any response. This profile has no Intro bio tile; its tiles are `CONTACT_INFO` and `PHOTOS` only. The path is unknown until a profile with a bio is captured.
-- **Friend count:** not present. This professional-mode profile only shows followers and following, as rounded strings.
-- **Cover photo:** the `U.cover_photo` field exists but is `null` here.
-- **About details / contact info:** live on sub-pages (`sk=directory_basic_info`, `sk=directory_contact_info`), which haven't been captured.
-- **Exact share and play counts for reels:** only rounded strings (`share_count_reduced`, `play_count_reduced`).
-- **Reaction breakdown for reels:** only the total.
-- **Photo, text-only and shared posts:** none exist on this profile, so their paths are unverified.
+## 10. Verification status
+
+**Verified on the rich profile (2026-12-03):** bio, cover photo, verified badge (`true`), and the About details and contact sub-pages (§3). Fixtures `tests/fixtures/rich_*.html.gz` and tests cover them.
+
+**Still UNVERIFIED** (no captured sample yet):
+- **Photo, multi-photo, link, shared and text-only posts.** All 30 captured posts (21 + 9) are videos. Other attachment types are stored as `{type, id, unverified: true}`.
+- **Friend count.** Both captured profiles are in professional mode and show only followers and following, as rounded strings. A personal profile's friends count is unseen.
+- **Photos pagination** (§6). The sample has 1 photo, and the rich profile's photos tab wasn't captured.
+- **Videos tab.** Neither profile has one.
+- **The About "Links" sub-page** (listed on the rich profile, not loaded).
+- **Intro tiles** (`ProfileCometTilesFeedPaginationQuery`): captured but not inspected or extracted.
+
+**Not available from Facebook at all:**
+- exact share and play counts for reels (rounded strings only)
+- a reaction breakdown for reels (total only)
+- exact follower counts (rounded strings such as "8M followers")

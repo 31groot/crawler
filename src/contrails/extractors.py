@@ -312,6 +312,29 @@ def about_subpage_url(subpages: list[dict], which: str) -> str | None:
             or next((u for n, u in names if "basic info" in n.lower()), None))
 
 
+def cover_photo(c: Any) -> dict | None:
+    """SCHEMA.md §3: null when the profile has no cover."""
+    if not isinstance(c, dict) or not dig(c, "photo", "id"):
+        return None
+    return {"id": dig(c, "photo", "id"), "url": dig(c, "photo", "image", "uri"),
+            "width": dig(c, "photo", "image", "width"), "height": dig(c, "photo", "image", "height"),
+            "page_url": dig(c, "photo", "url"), "focus": c.get("focus")}
+
+
+def merge_about(pages: list[dict]) -> dict:
+    """Combine the fields of every About page (overview, details, contact), keeping first-seen order."""
+    fields, seen, subpages = [], set(), []
+    for a in pages:
+        for f in a["fields"]:
+            key = (f["section"], f["field_type"], f["text"])
+            if key not in seen:
+                seen.add(key)
+                fields.append(f)
+        subpages = subpages or a["subpages"]
+    bio = next((f["text"] for f in fields if f["field_type"] == "bio"), None)
+    return {"bio": bio, "fields": fields, "subpages": subpages}
+
+
 def extract_profile(header: dict) -> dict:
     """SCHEMA.md §3, ProfileCometHeaderQuery."""
     u = dig(header, "user", "profile_header_renderer", "user") or {}
@@ -325,7 +348,7 @@ def extract_profile(header: dict) -> dict:
         "url": u.get("url"),
         "profile_picture": dig(u, "profilePicLarge", "uri"),
         "profile_photo_page": dig(u, "profilePhoto", "url"),
-        "cover_photo": u.get("cover_photo"),  # raw: only null has been observed (SCHEMA.md §10)
+        "cover_photo": cover_photo(u.get("cover_photo")),
         "followers": parse_reduced(followers),
         "followers_text": followers,
         "following": parse_reduced(following),

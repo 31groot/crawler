@@ -278,10 +278,13 @@ class BrowserSource:
         try:
             await asyncio.sleep(seconds * self.rng.uniform(0.15, 0.35))
             if await park_mouse(self.page, self.rng):
-                up = self.rng.randint(120, 380)
-                await self.page.mouse.wheel(0, -up)
-                await asyncio.sleep(self.rng.uniform(0.6, 1.8))
-                await self.page.mouse.wheel(0, int(up * self.rng.uniform(0.5, 0.85)))
+                # Only scroll up by what is above us: at the top, an up-wheel does nothing and the "partial
+                # down" would become a net move toward load-more (seen live: it triggered page requests).
+                up = min(self.rng.randint(120, 380), int(await self.page.evaluate("window.scrollY")))
+                if up >= 40:
+                    await self.page.mouse.wheel(0, -up)
+                    await asyncio.sleep(self.rng.uniform(0.6, 1.8))
+                    await self.page.mouse.wheel(0, int(up * self.rng.uniform(0.5, 0.85)))
                 await park_mouse(self.page, self.rng)
         except Exception as e:  # a gesture problem must not break pacing
             self.log("warning", what="idle gesture failed", error=str(e)[:200])

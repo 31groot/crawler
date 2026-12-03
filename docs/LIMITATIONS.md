@@ -11,7 +11,7 @@ Running list, folded into the README in Phase 9.
 - **Follower and following counts are rounded strings** ("453K followers"), and so are reel plays and shares (`play_count_reduced`, `share_count_reduced`). Facebook doesn't send exact numbers.
 - **No friend count on professional-mode profiles.** They show only followers and following.
 - **Reels give only a total reaction count.** The breakdown by type exists for timeline posts only.
-- **Bio, About details and contact info** are unverified: the Phase 2 sample profile has none, or they sit on About sub-pages that haven't been captured yet.
+- **Bio, cover photo, About details and contact** are verified on one rich profile (100046911284829). Photo, link and text posts, friend count and photos pagination are still unverified (SCHEMA.md §10).
 - **Only video attachments are verified in posts.** Photo, link and shared-post attachments are stored as `{type, id, unverified: true}` until a sample exists (see SCHEMA.md §5).
 - **A reel and its timeline post can report slightly different counts.** They come from responses captured at different times, and reels round shares and plays ("4.5K"). The post record is exact for shares.
 - **`rebuild` re-decodes every raw file of a profile.** That's fast here (0.7 s for 49 files), but it grows with profile size. Phase 4 can append per page with `Store.append` instead.

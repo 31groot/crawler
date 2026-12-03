@@ -1,6 +1,6 @@
 """Build small, safe test fixtures from captured raw responses.
 
-usage: python scripts/make_fixtures.py output/<profile>/raw tests/fixtures
+usage: python scripts/make_fixtures.py output/<profile>/raw tests/fixtures [rich]
 
 For each chosen raw file it keeps only the queries the extractors read, drops `extensions`
 (the 89% video-prefetch blob, unused), replaces the viewing account's own id/name with fake values,
@@ -24,6 +24,13 @@ PICKS = [
     ("about/0000.html.gz", "about_page.html.gz", ("ProfileCometAboutAppSectionQuery",)),
     ("photos/0000.html.gz", "photos_page.html.gz", ("ProfileCometTopAppSectionQuery",)),
 ]
+# richer profile (100046911284829): verified, cover photo, bio, About details/contact
+RICH_PICKS = [
+    ("posts/0000.html.gz", "rich_header.html.gz", ("ProfileCometHeaderQuery",)),
+    ("about/0000.html.gz", "rich_about.html.gz", ("ProfileCometAboutAppSectionQuery",)),
+    ("about_details/0000.html.gz", "rich_about_details.html.gz", ("ProfileCometAboutAppSectionQuery",)),
+    ("about_contact/0000.html.gz", "rich_about_contact.html.gz", ("ProfileCometAboutAppSectionQuery",)),
+]
 
 
 def strip_extensions(o):
@@ -45,6 +52,7 @@ def tokens(html: str) -> list[str]:
 
 def main() -> None:
     raw, out = Path(sys.argv[1]), Path(sys.argv[2])
+    picks = RICH_PICKS if sys.argv[3:] == ["rich"] else PICKS
     out.mkdir(parents=True, exist_ok=True)
     html0 = next(gzip.decompress(p.read_bytes()).decode("utf-8", "replace") for p in sorted(raw.glob("*/*.html.gz")))
     viewer = viewer_identity(html0)
@@ -53,7 +61,7 @@ def main() -> None:
     secrets = [s for s in viewer if len(s) >= 4] + tokens(html0)
     replacements = [(s, FAKE_ID if s.isdigit() else FAKE_NAME) for s in viewer if len(s) >= 4]
 
-    for src, name, queries in PICKS:
+    for src, name, queries in picks:
         data = gzip.decompress((raw / src).read_bytes()).decode("utf-8", "replace")
         if src.endswith(".json.gz"):
             text = "\n".join(json.dumps(strip_extensions(o)) for o in graphql_lines(data.encode()))

@@ -176,3 +176,22 @@ def test_capture_saves_raw_then_counts_items(tmp_path):
     t = cap.templates["ProfileCometTimelineFeedRefetchQuery"]  # replay template, memory only
     assert t["headers"] == {"content-type": "application/x-www-form-urlencoded", "x-fb-lsd": "tok"}  # no cookie
     assert not any("SECRET" in p.read_text(errors="ignore") for p in tmp_path.rglob("*.json"))
+
+
+def test_rich_profile_header():
+    p = extract_profile(only("rich_header.html.gz", "ProfileCometHeaderQuery"))
+    assert (p["name"], p["verified"], p["followers"], p["followers_text"]) == ("Johnny Valentine", True, 8_000_000, "8M followers")
+    c = p["cover_photo"]
+    assert c["id"] == "1317772393129791" and c["url"].startswith("https://scontent") and c["width"] == 640
+    assert c["page_url"].startswith("https://www.facebook.com/photo/") and c["focus"]["x"] == 0.5
+    assert p["category"] == ["Musician/band"]
+
+
+def test_rich_about_merges_overview_details_contact():
+    from contrails.extractors import merge_about
+    pages = [extract_about(only(f"rich_{n}.html.gz", "ProfileCometAboutAppSectionQuery"))
+             for n in ("about", "about_details", "about_contact")]
+    a = merge_about(pages)
+    assert a["bio"].startswith("I create music")
+    assert [f["field_type"] for f in a["fields"]] == ["bio", "ratings", "address", "business_hours", "business_messenger"]
+    assert [s["name"] for s in a["subpages"]] == ["Intro", "Category", "Details", "Links", "Contact info"]

@@ -59,3 +59,20 @@ def test_idle_gesture_drifts_up_without_requests():
     y, hovered, requests, logged = asyncio.run(run())
     assert 2500 <= y < 3000 and hovered == "" and requests == []  # net drift is upward, never toward load-more
     assert logged[-1][0] == "idle_gesture" and logged[-1][1]["page_requests"] == 0  # self-sent requests are logged
+
+
+def test_idle_gesture_at_top_never_scrolls_down():
+    from contrails.worker import BrowserSource
+
+    async def run():
+        async with async_playwright() as pw:
+            b = await pw.chromium.launch(channel="chrome", headless=True)
+            page = await b.new_page(viewport={"width": 1200, "height": 800})
+            await page.set_content(TALL_FEED)
+            src = BrowserSource.__new__(BrowserSource)
+            src.page, src.rng, src.section, src.log = page, random.Random(5), "posts", lambda *a, **k: None
+            await src.idle(3.0)
+            y = await page.evaluate("window.scrollY")
+            await b.close()
+            return y
+    assert asyncio.run(run()) == 0
