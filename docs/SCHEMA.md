@@ -1,4 +1,4 @@
-# Schema (Phase 2): awaiting approval
+# Schema (Phase 2): approved 2026-12-03
 
 Evidence comes from `output/61596822062123/raw/{reels,posts,about,photos}`, captured 2026-12-03 by `acct1`. You can reproduce any path with:
 `uv run python -I scripts/keypaths.py output/61596822062123/raw/<section> --redact [--query NAME]`.
