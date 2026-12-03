@@ -207,3 +207,14 @@ def test_rich_tiles_links_and_photos():
     m = photos[0]["media"][0]
     assert (m["width"], m["height"]) == (896, 1200) and m["url"].startswith("https://scontent")
     assert len(EXTRACTORS["photos"](tiles)) == 9  # tile photos flow into photos.jsonl
+
+
+def test_photo_post_media_is_low_res():
+    (_, data), = load("photo_post_0013.json.gz")
+    posts = {p["id"]: p for p in extract_posts(data)}
+    p = posts["122103340245558928"]
+    m = p["media"][0]
+    assert m == {"type": "photo", "id": "122103340245558928", "url": m["url"], "width": 526, "height": 701,
+                 "full_width": 1086, "full_height": 1448, "page_url": m["page_url"], "low_res": True}
+    assert m["url"].startswith("https://scontent") and m["page_url"].startswith("https://www.facebook.com/photo/")
+    assert "unverified" not in m

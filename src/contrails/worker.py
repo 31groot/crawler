@@ -411,26 +411,49 @@ async def crawl_one(source, ckpt: Checkpoint, limiter: RateLimiter, log: RunLog,
 
 
 async def scroll_section(page: Page, cap: Capture, limiter: RateLimiter, log: RunLog, rng: random.Random,
-                         ref: ProfileRef, section: str, markers: dict, max_pages: int, target: str | None = None) -> str:
-    """Sections without a known pagination query: load, then scroll up to max_pages (About pages: no scroll)."""
+                         ref: ProfileRef, section: str, markers: dict, max_pages: int, target: str | None = None,
+                         ckpt: Checkpoint | None = None) -> str:
+    """Sections without a known pagination query (photos, About): load, then scroll up to max_pages.
+
+    Stops early when the page says there is nothing more (page_info.has_next_page false) or when a scroll
+    adds no new item IDs. About pages are never scrolled. The outcome is checkpointed (status, has_next, pages).
+    """
     cap.set_section(section)
     target = target or section_url(ref, section)
     if section.startswith("about"):
         max_pages = 0  # About pages have no feed to paginate
     check = lambda: guard(page, log, markers[section], lambda u: on_profile(u, ref), PageState.PROFILE_OK)
+
+    def done(result: str, scrolls: int) -> str:
+        pi = cap.page_info
+        has_next = 0 if result in ("end of feed", "single page") else int(bool(pi and pi["has_next_page"]))
+        if ckpt is not None:
+            ckpt.save(section, status="done" if has_next == 0 else "no_progress" if result == "no new items" else "running",
+                      has_next=has_next, pages=scrolls)
+        log("scroll_section_end", section=section, result=result, scrolls=scrolls)
+        return result
+
     await limiter.acquire("navigate", target)
     await page.goto(target, wait_until="domcontentloaded")
     await settle(page)
     await cap.drain()
     await check()
     cap.check()
+    if max_pages == 0:
+        return done("single page", 0)
     for i in range(max_pages):
+        if cap.page_info and not cap.page_info["has_next_page"]:
+            return done("end of feed", i)
+        before = len(cap.item_ids)
         await limiter.acquire("scroll", f"{section} page {i + 1}")
         await human_scroll(page, rng, log)
         await settle(page)
+        await cap.drain()
         await check()
         cap.check()
-    return "page cap reached"
+        if len(cap.item_ids) == before:
+            return done("no new items", i + 1)
+    return done("page cap reached", max_pages)
 
 
 async def crawl_sections(cfg: dict, account: str, ref: ProfileRef, sections: list[str], max_pages: int,
@@ -477,9 +500,11 @@ async def crawl_sections(cfg: dict, account: str, ref: ProfileRef, sections: lis
                     link = about_subpage_url(cap.about_subpages, current.removeprefix("about_"))
                     target = link or section_url(ref, current)
                     log("about_link", section=current, source="overview link" if link else "fallback slug", url=target)
-                    results[current] = await scroll_section(page, cap, limiter, log, rng, ref, current, markers, 0, target)
+                    results[current] = await scroll_section(page, cap, limiter, log, rng, ref, current, markers, 0, target,
+                                                            ckpt)
                 else:
-                    results[current] = await scroll_section(page, cap, limiter, log, rng, ref, current, markers, max_pages)
+                    results[current] = await scroll_section(page, cap, limiter, log, rng, ref, current, markers, max_pages,
+                                                            ckpt=ckpt)
                 log("section_done", section=current, result=results[current])
         except StopCrawl as e:
             reason = str(e)

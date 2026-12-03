@@ -109,6 +109,18 @@ Shorthands:
 - Pick the adaptive renderer by `__typename`, not by its position in the list.
 - **All 21 posts are videos, and they are the same 21 IDs as the reels.** The paths for photo, text-only and shared posts are therefore **unverified**; they need a profile with such posts.
 
+### 5b. Photo posts
+Verified on `61596767847159` (2026-12-03, `posts/0013` and `posts/0014`, fixture `photo_post_0013.json.gz`). Attachment style `StoryAttachmentCoverPhotoStyleRenderer` (cover-photo updates). In `P.attachments[].styles.attachment.media` with `__typename = "Photo"`:
+
+| Field | Path | Sample |
+|---|---|---|
+| id | `media.id` | `122103340245558928` |
+| image URL (feed size) | `media.photo_image.{uri,width,height}` | 526×701 |
+| full size (no URL) | `media.viewer_image.{width,height}` | 1086×1448 |
+| photo page | `media.url` | `https://www.facebook.com/photo/?fbid=122103340245558928&set=a.…` |
+
+The only image URL is the feed-size `photo_image`, so the record and `media_index.jsonl` mark it `low_res: true`. Multi-photo albums, link and shared posts are still unverified.
+
 ## 6. Photos
 `ProfileCometTopAppSectionQuery` (photos tab) → `data.node.all_collections.nodes[0].style_renderer.collection.pageItems.edges[].node`:
 - `node.id` (Photo) = `122098068897560735`
@@ -162,7 +174,7 @@ Tile `profile_tile_section_type = "PHOTOS"` → `…profile_tile_views.nodes[].v
 **Verified on the rich profile (2026-12-03):** bio, cover photo, verified badge (`true`), and the About details and contact sub-pages (§3). Fixtures `tests/fixtures/rich_*.html.gz` and tests cover them.
 
 **Still UNVERIFIED** (no captured sample yet):
-- **Photo, multi-photo, link, shared and text-only posts.** All 30 captured posts (21 + 9) are videos. Other attachment types are stored as `{type, id, unverified: true}`.
+- **Multi-photo, link, shared and text-only posts.** Single-photo posts are verified (§5b, low-res only). Other attachment types are stored as `{type, id, unverified: true}`.
 - **Friend count.** Both captured profiles are in professional mode and show only followers and following, as rounded strings. A personal profile's friends count is unseen.
 - **Photos pagination** (§6). The sample has 1 photo, and the rich profile's photos tab wasn't captured.
 - **Videos tab.** Neither profile has one.

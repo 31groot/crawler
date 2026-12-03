@@ -35,6 +35,7 @@ class Job:
     media_id: str
     dest: Path
     sources: list[tuple] = field(default_factory=list)  # ("dash", video_url, audio_url) | ("file", url) | ("ytdlp", url)
+    low_res: bool = False  # only a reduced-size URL exists (photo posts; SCHEMA.md §5b)
 
 
 def best_dash(manifest_xml: str | None) -> tuple[str, str] | None:
@@ -97,7 +98,8 @@ def plan(profile_dir: Path) -> list[Job]:
                     if m.get("thumbnail"):
                         add(Job(kind, r["id"], "thumbnail", m["id"], folder / f"{m['id']}_thumb.jpg", [("file", m["thumbnail"])]))
                 elif m.get("type") == "photo" and m.get("url"):
-                    add(Job(kind, r["id"], "photo", m["id"], folder / f"{m['id']}.jpg", [("file", m["url"])]))
+                    add(Job(kind, r["id"], "photo", m["id"], folder / f"{m['id']}.jpg", [("file", m["url"])],
+                            low_res=bool(m.get("low_res"))))
                 else:  # unverified attachment types: nothing known to download (SCHEMA.md §10)
                     add(Job(kind, r["id"], m.get("type") or "unknown", str(m.get("id")),
                             folder / f"{m.get('id')}.unknown", []))
@@ -196,8 +198,9 @@ async def run_job(client: httpx.AsyncClient, job: Job) -> dict:
 async def download_all(profile_dir: Path, concurrency: int = CONCURRENCY, client: httpx.AsyncClient | None = None) -> dict:
     jobs = plan(profile_dir)
     unique: dict[Path, Job] = {}
-    for j in jobs:
-        unique.setdefault(j.dest, j)
+    for j in jobs:  # one download per file; a full-size source beats a low-res one for the same file
+        if j.dest not in unique or (unique[j.dest].low_res and not j.low_res):
+            unique[j.dest] = j
     sem = asyncio.Semaphore(concurrency)
     own = client is None
     client = client or httpx.AsyncClient(headers={"User-Agent": UA}, timeout=httpx.Timeout(60, connect=15),
@@ -213,7 +216,8 @@ async def download_all(profile_dir: Path, concurrency: int = CONCURRENCY, client
         if own:
             await client.aclose()
     keys = ("item_kind", "item_id", "role", "media_id")
-    results = [{**done[j.dest], **{k: getattr(j, k) for k in keys}} for j in jobs]  # every record indexed
+    # every record indexed; low_res describes the file actually on disk, i.e. the source that produced it
+    results = [{**done[j.dest], **{k: getattr(j, k) for k in keys}, "low_res": unique[j.dest].low_res} for j in jobs]
     downloads = list(done.values())
     results.sort(key=lambda r: (r["item_kind"], r["item_id"], r["role"], r["media_id"]))
     tmp = profile_dir / "media_index.jsonl.tmp"

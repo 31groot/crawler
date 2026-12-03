@@ -199,7 +199,14 @@ def attachment_media(a: dict) -> dict:
     m = dig(a, "styles", "attachment", "media") or a.get("media") or {}
     if m.get("__typename") == "Video":
         return video(m)
-    # shortcut: only video attachments are verified (SCHEMA.md §5); others keep type + id until a sample exists.
+    if m.get("__typename") == "Photo" and dig(m, "photo_image", "uri"):
+        # SCHEMA.md §5b: the only image URL in a photo post is the feed-size photo_image (~526 px wide);
+        # viewer_image carries the full size but no URL, so the file is flagged low_res.
+        return {"type": "photo", "id": m.get("id"), "url": dig(m, "photo_image", "uri"),
+                "width": dig(m, "photo_image", "width"), "height": dig(m, "photo_image", "height"),
+                "full_width": dig(m, "viewer_image", "width"), "full_height": dig(m, "viewer_image", "height"),
+                "page_url": m.get("url"), "low_res": True}
+    # shortcut: only video and photo attachments are verified (SCHEMA.md §5); others keep type + id until a sample exists.
     return {"type": (m.get("__typename") or "unknown").lower(), "id": m.get("id"), "unverified": True}
 
 

@@ -331,3 +331,93 @@ def test_attribute_requests_splits_on_our_wheel_events():
     assert (annotated[2]["after_event"], annotated[2]["since_event_s"]) == ("wheel", 0.4)
     mouse_only = [e for e in events if e["event"] == "mouse_move"]
     assert attribute_requests([gql(11.4, "After")], mouse_only, 10.0)[:2] == ([], ["After"])
+
+
+class _ScrollCap:
+    """Capture stand-in: each scroll 'delivers' the next batch of ids and page_info."""
+
+    def __init__(self, first_page_info, batches):
+        self.first, self.batches = first_page_info, list(batches)
+        self.item_ids, self.page_info, self.section = set(), None, None
+
+    def set_section(self, s):
+        self.section, self.page_info = s, self.first
+
+    async def drain(self):
+        pass
+
+    def check(self):
+        pass
+
+
+class _Page:
+    async def goto(self, *a, **k):
+        pass
+
+
+def _scroll_env(monkeypatch, tmp_path, cap):
+    import contrails.worker as w
+
+    async def nothing(*a, **k):
+        pass
+
+    async def scroll(*a, **k):
+        if cap.batches:
+            ids, cap.page_info = cap.batches.pop(0)
+            cap.item_ids |= set(ids)
+    monkeypatch.setattr(w, "guard", nothing)
+    monkeypatch.setattr(w, "settle", nothing)
+    monkeypatch.setattr(w, "human_scroll", scroll)
+    log, lim, ckpt, _ = _env(tmp_path)
+    ref = __import__("contrails.resolver", fromlist=["normalize"]).normalize("https://www.facebook.com/profile.php?id=42")
+    return w, log, lim, ckpt, ref
+
+
+def _actions(tmp_path):
+    return [e["kind"] for e in _events(tmp_path, "action")]
+
+
+def test_scroll_section_stops_when_first_page_is_complete(monkeypatch, tmp_path):
+    cap = _ScrollCap({"end_cursor": None, "has_next_page": False}, [])
+    w, log, lim, ckpt, ref = _scroll_env(monkeypatch, tmp_path, cap)
+    res = asyncio.run(w.scroll_section(_Page(), cap, lim, log, random.Random(1), ref, "photos", {"photos": []}, 15, ckpt=ckpt))
+    assert res == "end of feed" and _actions(tmp_path) == ["navigate"]  # no scrolls at all
+    st = ckpt.get("photos")
+    assert (st["status"], st["has_next"], st["pages"]) == ("done", 0, 0)
+
+
+def test_scroll_section_stops_when_a_scroll_adds_nothing(monkeypatch, tmp_path):
+    more = {"end_cursor": "c", "has_next_page": True}
+    cap = _ScrollCap(more, [(["a", "b"], more), (["c"], more), ([], more), (["never"], more)])
+    w, log, lim, ckpt, ref = _scroll_env(monkeypatch, tmp_path, cap)
+    res = asyncio.run(w.scroll_section(_Page(), cap, lim, log, random.Random(1), ref, "photos", {"photos": []}, 15, ckpt=ckpt))
+    assert res == "no new items" and _actions(tmp_path) == ["navigate", "scroll", "scroll", "scroll"]
+    assert (ckpt.get("photos")["status"], ckpt.get("photos")["pages"]) == ("no_progress", 3)
+
+
+def test_scroll_section_about_is_a_single_page(monkeypatch, tmp_path):
+    cap = _ScrollCap(None, [(["x"], None)])
+    w, log, lim, ckpt, ref = _scroll_env(monkeypatch, tmp_path, cap)
+    res = asyncio.run(w.scroll_section(_Page(), cap, lim, log, random.Random(1), ref, "about", {"about": []}, 15, ckpt=ckpt))
+    assert res == "single page" and _actions(tmp_path) == ["navigate"]
+    assert (ckpt.get("about")["status"], ckpt.get("about")["has_next"]) == ("done", 0)
+
+
+def test_run_report_covers_unchecked_sections_about_and_media(tmp_path):
+    from contrails.store import write_run_report
+    for sec, n in (("photos", 2), ("about", 1)):
+        (tmp_path / "raw" / sec).mkdir(parents=True)
+        for i in range(n):
+            (tmp_path / "raw" / sec / f"{i:04d}.json.gz").write_bytes(b"")
+    (tmp_path / "profile.json").write_text(json.dumps({"bio": "hi", "links": ["a"], "cover_photo": None,
+                                                       "about": {"fields": [{"x": 1}, {"y": 2}]}}))
+    (tmp_path / "media_index.jsonl").write_text("".join(json.dumps(e) + "\n" for e in [
+        {"file": "media/a/1.mp4", "status": "ok", "bytes": 10, "low_res": False},
+        {"file": "media/a/1.mp4", "status": "ok", "bytes": 10, "low_res": False},  # same file, second record
+        {"file": "media/b/2.jpg", "status": "ok", "bytes": 5, "low_res": True},
+        {"file": "media/c/3.unknown", "status": "missing", "reason": "no source", "low_res": False}]))
+    r = write_run_report(tmp_path, "finished", "run1")
+    assert r["sections"]["photos"] == {"status": "not checkpointed", "end_of_feed": None, "raw_files": 2}
+    assert r["sections"]["about"]["raw_files"] == 1 and r["complete"] is False
+    assert r["about"] == {"bio": True, "fields": 2, "links": 1, "cover_photo": False}
+    assert r["media"] == {"files": 3, "ok": 2, "missing": 1, "low_res": 1, "bytes": 15}

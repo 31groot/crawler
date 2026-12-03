@@ -1,6 +1,6 @@
 """Build small, safe test fixtures from captured raw responses.
 
-usage: python scripts/make_fixtures.py output/<profile>/raw tests/fixtures [rich]
+usage: python scripts/make_fixtures.py output/<profile>/raw tests/fixtures [rich|photo_post]
 
 For each chosen raw file it keeps only the queries the extractors read, drops `extensions`
 (the 89% video-prefetch blob, unused), replaces the viewing account's own id/name with fake values,
@@ -32,6 +32,8 @@ RICH_PICKS = [
     ("about_details/0000.html.gz", "rich_about_details.html.gz", ("ProfileCometAboutAppSectionQuery",)),
     ("about_contact/0000.html.gz", "rich_about_contact.html.gz", ("ProfileCometAboutAppSectionQuery",)),
 ]
+# 61596767847159: a posts page containing a photo post (StoryAttachmentCoverPhotoStyleRenderer)
+PHOTO_POST_PICKS = [("posts/0013.json.gz", "photo_post_0013.json.gz", ())]
 
 
 def strip_extensions(o):
@@ -53,7 +55,7 @@ def tokens(html: str) -> list[str]:
 
 def main() -> None:
     raw, out = Path(sys.argv[1]), Path(sys.argv[2])
-    picks = RICH_PICKS if sys.argv[3:] == ["rich"] else PICKS
+    picks = {"rich": RICH_PICKS, "photo_post": PHOTO_POST_PICKS}.get(sys.argv[3] if sys.argv[3:] else "", PICKS)
     out.mkdir(parents=True, exist_ok=True)
     html0 = next(gzip.decompress(p.read_bytes()).decode("utf-8", "replace") for p in sorted(raw.glob("*/*.html.gz")))
     viewer = viewer_identity(html0)

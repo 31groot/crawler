@@ -93,15 +93,33 @@ def write_run_report(profile_dir: Path, reason: str | None = None, run_id: str |
                                         "pages_replayed": row["pages"], "resumes": row["resumes"], "stalls": row["stalls"],
                                         "recoveries": row["recoveries"]}
         ckpt.close()
+    raw = profile_dir / "raw"
+    for d in sorted(p for p in raw.iterdir() if p.is_dir()) if raw.is_dir() else []:
+        # sections crawled before scroll sections were checkpointed show up from their raw files alone
+        s = sections.setdefault(d.name, {"status": "not checkpointed", "end_of_feed": None})
+        s["raw_files"] = sum(1 for f in d.glob("*.gz"))
+    profile = json.loads((profile_dir / "profile.json").read_text()) if (profile_dir / "profile.json").exists() else {}
+    about = profile.get("about") or {}
+    media = None
+    if (profile_dir / "media_index.jsonl").exists():
+        entries = [json.loads(line) for line in (profile_dir / "media_index.jsonl").read_text().splitlines() if line.strip()]
+        files = {e["file"]: e for e in entries}
+        media = {"files": len(files), "ok": sum(e["status"] == "ok" for e in files.values()),
+                 "missing": sum(e["status"] != "ok" for e in files.values()),
+                 "low_res": sum(bool(e.get("low_res")) for e in files.values()),
+                 "bytes": sum(e.get("bytes", 0) for e in files.values() if e["status"] == "ok")}
     report = {
         "profile": profile_dir.name,
         "status": profile_status(reason, sum(counts.values())),
-        "complete": bool(sections) and all(s["end_of_feed"] for s in sections.values()),
+        "complete": bool(sections) and all(s["end_of_feed"] for s in sections.values()),  # None (unknown) counts as no
         "last_stop_reason": reason,
         "last_run_id": run_id,
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "profile_captured": (profile_dir / "profile.json").exists(),
         "counts": counts,
+        "about": {"bio": bool(profile.get("bio")), "fields": len(about.get("fields") or []),
+                  "links": len(profile.get("links") or []), "cover_photo": bool(profile.get("cover_photo"))},
+        "media": media,
         "sections": sections,
     }
     tmp = profile_dir / "run_report.json.tmp"

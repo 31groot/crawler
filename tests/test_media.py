@@ -94,3 +94,42 @@ def test_download_all(tmp_path):
 
     s2 = asyncio.run(run())  # idempotent: nothing downloaded twice
     assert s2["by_source"] == {"already on disk": 4} and calls["/v_high"] == 1
+
+
+def test_low_res_flag_reaches_the_media_plan(tmp_path):
+    (tmp_path / "posts.jsonl").write_text(json.dumps({"id": "p", "media": [
+        {"type": "photo", "id": "p", "url": "https://cdn.test/small", "low_res": True}]}) + "\n")
+    (job,) = media.plan(tmp_path)
+    assert job.role == "photo" and job.low_res is True and job.dest == tmp_path / "media/p/p.jpg"
+
+
+def test_shared_file_prefers_full_size_source(tmp_path):
+    (tmp_path / "posts.jsonl").write_text(json.dumps({"id": "p", "media": [
+        {"type": "photo", "id": "p", "url": "https://cdn.test/small", "low_res": True}]}) + "\n")
+    (tmp_path / "photos.jsonl").write_text(json.dumps({"id": "p", "media": [
+        {"type": "photo", "id": "p", "url": "https://cdn.test/full"}]}) + "\n")
+    fetched = []
+
+    def handler(req):
+        fetched.append(req.url.path)
+        return httpx.Response(200, content=b"img")
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+            return await media.download_all(tmp_path, client=c)
+    s = asyncio.run(run())
+    assert fetched == ["/full"] and s["files"] == 1 and s["index_entries"] == 2
+    index = [json.loads(line) for line in (tmp_path / "media_index.jsonl").read_text().splitlines()]
+    assert {(r["item_kind"], r["low_res"]) for r in index} == {("posts", False), ("photos", False)}
+
+
+def test_low_res_only_source_is_flagged(tmp_path):
+    (tmp_path / "posts.jsonl").write_text(json.dumps({"id": "p", "media": [
+        {"type": "photo", "id": "p", "url": "https://cdn.test/small", "low_res": True}]}) + "\n")
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200, content=b"i"))) as c:
+            return await media.download_all(tmp_path, client=c)
+    asyncio.run(run())
+    (entry,) = [json.loads(line) for line in (tmp_path / "media_index.jsonl").read_text().splitlines()]
+    assert entry["low_res"] is True and entry["status"] == "ok"
