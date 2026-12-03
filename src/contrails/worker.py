@@ -163,15 +163,17 @@ async def human_scroll(page: Page, rng: random.Random, log: RunLog) -> None:
         await asyncio.sleep(rng.uniform(0.15, 0.6))
 
 
-async def crawl_section(cfg: dict, account: str, ref: ProfileRef, section: str, max_pages: int, log: RunLog) -> dict:
-    """Headed crawl of one section up to max_pages scroll steps. Returns the run summary."""
+async def crawl_section(cfg: dict, account: str, ref: ProfileRef, section: str, max_pages: int, max_items: int,
+                        log: RunLog) -> dict:
+    """Headed crawl of one section up to max_pages scroll steps or max_items items. Returns the run summary."""
     rng = random.Random()
     limiter = RateLimiter(cfg["ratelimit"], log, rng)
     cap = Capture(Path(cfg["output_dir"]) / ref.key / "raw" / section, log)
     markers = cfg["guard"]
     target = section_url(ref, section)
     reason, pages = "page cap reached", 0
-    log("start", account=account, profile=ref.key, section=section, target=target, max_pages=max_pages)
+    log("start", account=account, profile=ref.key, section=section, target=target, max_pages=max_pages,
+        max_items=max_items)
 
     async def route(r):
         if r.request.resource_type in BLOCKED_TYPES:
@@ -199,6 +201,9 @@ async def crawl_section(cfg: dict, account: str, ref: ProfileRef, section: str, 
             cap.check()
 
             for pages in range(1, max_pages + 1):
+                if len(cap.item_ids) >= max_items:
+                    reason, pages = "item cap reached", pages - 1
+                    break
                 await limiter.acquire("scroll", f"{section} page {pages}")
                 await human_scroll(page, rng, log)
                 await settle(page)
@@ -215,7 +220,7 @@ async def crawl_section(cfg: dict, account: str, ref: ProfileRef, section: str, 
                 reason = cap.stop_reason
             summary = {
                 "reason": reason, "scroll_pages": pages, "actions": len(limiter.waits),
-                "requests": cap.requests, "blocked_media": cap.blocked, "raw_saved": cap.saved,
+                "requests": cap.requests, "blocked_media": cap.blocked, "raw_saved": cap.saved, "items_seen": len(cap.item_ids),
                 "wait_s": {"min": percentile(limiter.waits, 0), "median": percentile(limiter.waits, 0.5),
                            "p90": percentile(limiter.waits, 0.9), "max": percentile(limiter.waits, 1)},
             }

@@ -4,7 +4,7 @@ Running list, folded into the README in Phase 9.
 
 - **Block detection is English-only phrase matching** (`worker.BLOCK_PHRASES`). An account set to another language, or new wording from Meta, would be missed. Checkpoint and login detection use the URL and cookies, so they don't depend on language.
 - **Single IP, no proxies:** only one account crawls at a time. The others are standby, so throughput is one account's safe rate.
-- **`--max-items` is enforced only from Phase 3.** Phase 1 caps by scroll pages only, because nothing counts items before the extractors exist.
+- **`--max-items` is checked between scroll steps.** One scroll can return several items, so a run can end a few items past the cap.
 - **Raw responses can contain the viewing demo account's own identity** (name, ID) inside Facebook's JSON. Request tokens (`fb_dtsg`, `lsd`, `__user`, `av`) are stripped from `*.meta.json`, but response bodies are saved untouched. They are to be scrubbed before delivery (Phase 9).
 - **Guard markers are English-only** (`guard:` in config.yaml). If a marker is missing or Facebook changes the wording, the guard reports "unknown" and stops the crawl. This fails safe, but the run is lost.
 - **Routing every request to block media disables Chrome's HTTP cache** for the crawl session.
@@ -12,3 +12,6 @@ Running list, folded into the README in Phase 9.
 - **No friend count on professional-mode profiles.** They show only followers and following.
 - **Reels give only a total reaction count.** The breakdown by type exists for timeline posts only.
 - **Bio, About details and contact info** are unverified: the Phase 2 sample profile has none, or they sit on About sub-pages that haven't been captured yet.
+- **Only video attachments are verified in posts.** Photo, link and shared-post attachments are stored as `{type, id, unverified: true}` until a sample exists (see SCHEMA.md §5).
+- **A reel and its timeline post can report slightly different counts.** They come from responses captured at different times, and reels round shares and plays ("4.5K"). The post record is exact for shares.
+- **`rebuild` re-decodes every raw file of a profile.** That's fast here (0.7 s for 49 files), but it grows with profile size. Phase 4 can append per page with `Store.append` instead.

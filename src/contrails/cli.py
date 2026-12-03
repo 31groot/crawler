@@ -8,6 +8,7 @@ import yaml
 from playwright.async_api import BrowserContext, async_playwright
 
 from contrails.ratelimit import RunLog
+from contrails.store import rebuild
 from contrails.resolver import FB, SECTIONS, normalize, on_home, section_url
 from contrails.worker import PageState, crawl_section, read_state, session
 
@@ -92,11 +93,23 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--section", choices=list(SECTIONS), default="reels")
     c.add_argument("--account", help="default: the active account")
     c.add_argument("--max-pages", type=int)
-    c.add_argument("--max-items", type=int, help="enforced from phase 3 (needs extractors)")
+    c.add_argument("--max-items", type=int, help="stop once this many reels/posts/photos have been seen")
     c.add_argument("--dry-run", action="store_true", default=None)
+    sub.add_parser("reextract", help="rebuild profile.json and *.jsonl from raw/ without crawling").add_argument(
+        "profile", help="profile URL or output folder name")
     args = ap.parse_args(argv)
 
     cfg = load_config(["config.yaml", *args.config])
+    if args.cmd == "reextract":
+        try:
+            key = normalize(args.profile).key
+        except ValueError:
+            key = args.profile
+        profile_dir = Path(cfg["output_dir"]) / key
+        if not (profile_dir / "raw").is_dir():
+            raise SystemExit(f"no raw captures in {profile_dir}")
+        print(json.dumps({"profile": key, **rebuild(profile_dir)}))
+        return 0
     if args.cmd == "crawl":
         for key in ("max_pages", "max_items", "dry_run"):
             if getattr(args, key) is not None:
@@ -115,9 +128,11 @@ def main(argv: list[str] | None = None) -> int:
             print("dry run: browser not launched")
             return 0
         log = RunLog(Path(plan["log"]))
-        summary = asyncio.run(crawl_section(cfg, account, ref, args.section, cfg["caps"]["max_pages"], log))
+        caps = cfg["caps"]
+        summary = asyncio.run(crawl_section(cfg, account, ref, args.section, caps["max_pages"], caps["max_items"], log))
+        summary["records"] = rebuild(Path(cfg["output_dir"]) / ref.key)  # raw is the source of truth
         print(json.dumps({"run_id": log.run_id, **summary}, indent=2))
-        return 0 if summary["reason"] == "page cap reached" else 1
+        return 0 if summary["reason"] in ("page cap reached", "item cap reached") else 1
 
     account = args.account or active_account(cfg)
     if args.cmd == "browse":

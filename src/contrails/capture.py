@@ -7,6 +7,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from playwright.async_api import Page, Request, Response
 
+from contrails.extractors import decode, item_ids
 from contrails.ratelimit import RunLog, StopCrawl
 
 BLOCKED_TYPES = {"image", "media", "font"}
@@ -52,6 +53,7 @@ class Capture:
         self.recording = False  # raw saving starts at the target page; requests are logged from the start
         self.saved = self.requests = self.blocked = 0
         self.stop_reason: str | None = None
+        self.item_ids: set[str] = set()  # reels/posts/photos seen, for --max-items
         self._tasks: set[asyncio.Task] = set()
 
     def attach(self, page: Page) -> None:
@@ -100,6 +102,10 @@ class Capture:
         (self.dir / f"{n:04d}.meta.json").write_text(json.dumps(meta, indent=1))
         self.saved += 1
         self.log(kind, file=name, status=resp.status, bytes=len(body), friendly_name=meta.get("fb_api_req_friendly_name"))
+        try:  # counting only; a decoding problem must never stop or lose a capture
+            self.item_ids |= item_ids(decode(meta.get("fb_api_req_friendly_name", ""), body))
+        except Exception as e:
+            self.log("warning", what="item count failed", file=name, error=str(e)[:200])
 
         # safety signals, checked only after the raw bytes are on disk
         errs = top_level_errors(body) if kind == "graphql" else []
