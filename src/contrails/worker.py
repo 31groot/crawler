@@ -12,9 +12,9 @@ from urllib.parse import parse_qsl, urlencode
 
 from playwright.async_api import BrowserContext, Page, Playwright, async_playwright
 
-from contrails.capture import BLOCKED_TYPES, Capture, PageResult
+from contrails.capture import BLOCKED_TYPES, Capture, PageResult, strip_query
 from contrails.checkpoint import Checkpoint
-from contrails.extractors import PAGINATION_QUERY
+from contrails.extractors import PAGINATION_QUERY, about_subpage_url
 from contrails.ratelimit import RateLimiter, RunLog, StopCrawl, percentile
 from contrails.resolver import FB, ProfileRef, on_home, on_profile, section_url
 
@@ -267,6 +267,14 @@ class BrowserSource:
         """
         loop = asyncio.get_running_loop()
         end = loop.time() + seconds
+        seen: list[dict] = []  # requests the page sends by itself while we gesture
+
+        def on_request(r) -> None:
+            if r.url.startswith("http"):
+                seen.append({"type": r.resource_type, "url": strip_query(r.url),
+                             "friendly_name": r.headers.get("x-fb-friendly-name")})
+
+        self.page.on("request", on_request)
         try:
             await asyncio.sleep(seconds * self.rng.uniform(0.15, 0.35))
             if await park_mouse(self.page, self.rng):
@@ -278,6 +286,9 @@ class BrowserSource:
         except Exception as e:  # a gesture problem must not break pacing
             self.log("warning", what="idle gesture failed", error=str(e)[:200])
         await asyncio.sleep(max(0.0, end - loop.time()))
+        self.page.remove_listener("request", on_request)
+        self.log("idle_gesture", section=self.section, seconds=round(seconds, 2), page_requests=len(seen),
+                 graphql=[s["friendly_name"] for s in seen if "/api/graphql/" in s["url"]], requests=seen[:20])
 
     async def recover(self, level: int) -> None:
         """Ladder rung 2: reload the section for a fresh template. Rung 3: go home first, then reload."""
@@ -353,15 +364,19 @@ async def crawl_one(source, ckpt: Checkpoint, limiter: RateLimiter, log: RunLog,
 
 
 async def scroll_section(page: Page, cap: Capture, limiter: RateLimiter, log: RunLog, rng: random.Random,
-                         ref: ProfileRef, section: str, markers: dict, max_pages: int) -> str:
-    """Sections without a known pagination query (photos, about): load, then scroll up to max_pages."""
+                         ref: ProfileRef, section: str, markers: dict, max_pages: int, target: str | None = None) -> str:
+    """Sections without a known pagination query: load, then scroll up to max_pages (About pages: no scroll)."""
     cap.set_section(section)
-    target = section_url(ref, section)
+    target = target or section_url(ref, section)
+    if section.startswith("about"):
+        max_pages = 0  # About pages have no feed to paginate
     check = lambda: guard(page, log, markers[section], lambda u: on_profile(u, ref), PageState.PROFILE_OK)
     await limiter.acquire("navigate", target)
     await page.goto(target, wait_until="domcontentloaded")
     await settle(page)
+    await cap.drain()
     await check()
+    cap.check()
     for i in range(max_pages):
         await limiter.acquire("scroll", f"{section} page {i + 1}")
         await human_scroll(page, rng, log)
@@ -372,10 +387,10 @@ async def scroll_section(page: Page, cap: Capture, limiter: RateLimiter, log: Ru
 
 
 async def crawl_sections(cfg: dict, account: str, ref: ProfileRef, sections: list[str], max_pages: int,
-                         max_items: int, log: RunLog) -> dict:
+                         max_items: int, log: RunLog, max_actions: int | None = None) -> dict:
     """Headed crawl of the given sections, in order, resuming from output/<key>/state.sqlite."""
     rng = random.Random()
-    limiter = RateLimiter(cfg["ratelimit"], log, rng)
+    limiter = RateLimiter(cfg["ratelimit"], log, rng, max_run_actions=max_actions)
     profile_dir = Path(cfg["output_dir"]) / ref.key
     cap = Capture(profile_dir, log)
     ckpt = Checkpoint(profile_dir / "state.sqlite")
@@ -411,6 +426,11 @@ async def crawl_sections(cfg: dict, account: str, ref: ProfileRef, sections: lis
                 if current in PAGINATION_QUERY:
                     src = BrowserSource(page, cap, limiter, log, rng, ref, current, markers)
                     results[current] = await crawl_one(src, ckpt, limiter, log, current, max_pages, max_items, items_seen)
+                elif current in ("about_details", "about_contact"):
+                    link = about_subpage_url(cap.about_subpages, current.removeprefix("about_"))
+                    target = link or section_url(ref, current)
+                    log("about_link", section=current, source="overview link" if link else "fallback slug", url=target)
+                    results[current] = await scroll_section(page, cap, limiter, log, rng, ref, current, markers, 0, target)
                 else:
                     results[current] = await scroll_section(page, cap, limiter, log, rng, ref, current, markers, max_pages)
                 log("section_done", section=current, result=results[current])

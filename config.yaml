@@ -16,6 +16,7 @@ browser:
 caps:
   max_pages: 3
   max_items: 50
+  max_actions: 40
   dry_run: false
 
 output_dir: output
@@ -34,6 +35,8 @@ guard:
   reels: ["Reels"]
   posts: ["Posts", "Intro"]
   about: ["About"]
+  about_details: ["About"]
+  about_contact: ["About"]
   photos: ["Photos"]
 
 logs_dir: logs

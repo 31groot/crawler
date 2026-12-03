@@ -9,7 +9,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from playwright.async_api import Page, Request, Response
 
-from contrails.extractors import EXTRACTORS, PAGINATION_QUERY, decode, page_info
+from contrails.extractors import EXTRACTORS, PAGINATION_QUERY, decode, extract_about, page_info
 from contrails.ratelimit import RunLog, StopCrawl
 from contrails.store import Store
 
@@ -74,6 +74,7 @@ class Capture:
         self.templates: dict[str, dict] = {}  # friendly name -> {url, post_data, headers}; memory only
         self.page_info: dict | None = None  # latest page_info of the current section
         self.results: dict[str | None, PageResult] = {}  # request cursor -> result, current section
+        self.about_subpages: list[dict] = []  # links from the latest About overview
         self._tasks: set[asyncio.Task] = set()
 
     def set_section(self, section: str) -> None:
@@ -155,6 +156,9 @@ class Capture:
                 self.item_ids |= {r["id"] for r in records}
                 added = self.store.append(kind, records)
                 new += added if kind == self.section else 0
+            subpages = extract_about(data)["subpages"]
+            if subpages:
+                self.about_subpages = subpages
             pi = page_info(self.section, data) if self.section else None
             if pi:
                 self.page_info = last_pi = pi

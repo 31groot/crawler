@@ -3,4 +3,5 @@
 caps:
   max_pages: 500
   max_items: 20000
+  max_actions: 3000
   dry_run: false

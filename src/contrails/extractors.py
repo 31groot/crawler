@@ -303,6 +303,15 @@ def extract_about(data: dict) -> dict:
     return {"fields": fields, "subpages": subpages}
 
 
+def about_subpage_url(subpages: list[dict], which: str) -> str | None:
+    """URL of the About 'details' or 'contact' sub-page, chosen by link name from the overview."""
+    names = [(s.get("name") or "", s.get("url")) for s in subpages if s.get("url")]
+    if which == "contact":
+        return next((u for n, u in names if "contact" in n.lower()), None)
+    return (next((u for n, u in names if "detail" in n.lower() and "contact" not in n.lower()), None)
+            or next((u for n, u in names if "basic info" in n.lower()), None))
+
+
 def extract_profile(header: dict) -> dict:
     """SCHEMA.md §3, ProfileCometHeaderQuery."""
     u = dig(header, "user", "profile_header_renderer", "user") or {}

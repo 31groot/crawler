@@ -95,6 +95,7 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--account", help="default: the active account")
     c.add_argument("--max-pages", type=int)
     c.add_argument("--max-items", type=int, help="stop once this many reels/posts/photos have been seen")
+    c.add_argument("--max-actions", type=int, help="hard stop after this many navigations/scrolls/replays")
     c.add_argument("--dry-run", action="store_true", default=None)
     sub.add_parser("reextract", help="rebuild profile.json and *.jsonl from raw/ without crawling").add_argument(
         "profile", help="profile URL or output folder name")
@@ -112,7 +113,7 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"profile": key, **rebuild(profile_dir)}))
         return 0
     if args.cmd == "crawl":
-        for key in ("max_pages", "max_items", "dry_run"):
+        for key in ("max_pages", "max_items", "max_actions", "dry_run"):
             if getattr(args, key) is not None:
                 cfg["caps"][key] = getattr(args, key)
         try:
@@ -135,7 +136,8 @@ def main(argv: list[str] | None = None) -> int:
         log = RunLog(Path(plan["log"]))
         caps = cfg["caps"]
         try:
-            summary = asyncio.run(crawl_sections(cfg, account, ref, sections, caps["max_pages"], caps["max_items"], log))
+            summary = asyncio.run(crawl_sections(cfg, account, ref, sections, caps["max_pages"], caps["max_items"], log,
+                                                 caps.get("max_actions")))
         except KeyboardInterrupt:
             print(f"interrupted; progress is checkpointed in {plan['checkpoint']}. Rerun the same command to resume.")
             return 130

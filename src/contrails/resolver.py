@@ -32,7 +32,10 @@ def normalize(url: str) -> ProfileRef:
 
 
 # section -> (path after /<vanity>/, sk= value for profile.php); posts live on the profile root
-SECTIONS = {"posts": ("", None), "reels": ("reels/", "reels_tab"), "about": ("about", "about"), "photos": ("photos", "photos")}
+SECTIONS = {"posts": ("", None), "reels": ("reels/", "reels_tab"), "about": ("about", "about"), "photos": ("photos", "photos"),
+            # fallback slugs only: the real sub-page URLs are read from the About overview's links
+            "about_details": ("directory_basic_info", "directory_basic_info"),
+            "about_contact": ("directory_contact_info", "directory_contact_info")}
 
 
 def section_url(ref: ProfileRef, section: str) -> str:

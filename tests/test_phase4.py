@@ -10,7 +10,7 @@ import pytest
 
 from contrails.capture import PageResult
 from contrails.checkpoint import Checkpoint
-from contrails.extractors import decode, page_info
+from contrails.extractors import about_subpage_url, decode, page_info
 from contrails.ratelimit import RateLimiter, RunLog, StopCrawl
 from contrails.store import Store
 from contrails.worker import _b36, crawl_one, next_request
@@ -195,3 +195,23 @@ def test_replay_waits_are_filled_by_idle_gestures(tmp_path):
     src.idle = idle
     assert _run(src, ckpt, lim, log) == "end of feed"
     assert len(idles) == len(src.calls) == 5 and all(3 <= s <= 10 for s in idles)
+
+
+def test_about_subpage_url_from_links():
+    page = [{"name": "Category", "url": "u/cat"}, {"name": "Details", "url": "u/basic"},
+            {"name": "Contact info", "url": "u/contact"}]
+    assert about_subpage_url(page, "details") == "u/basic" and about_subpage_url(page, "contact") == "u/contact"
+    personal = [{"name": "Overview", "url": "u/ov"}, {"name": "Contact and basic info", "url": "u/cbi"},
+                {"name": "Details about Ann", "url": "u/det"}]
+    assert about_subpage_url(personal, "details") == "u/det" and about_subpage_url(personal, "contact") == "u/cbi"
+    assert about_subpage_url([], "details") is None  # caller falls back to the planned slug
+
+
+def test_action_cap_is_a_hard_stop(tmp_path):
+    log = RunLog(tmp_path / "log.jsonl")
+    lim = RateLimiter({"min_wait_s": 3, "max_wait_s": 10, "median_wait_s": 4.5, "max_actions_per_hour": 10_000,
+                       "max_actions_per_day": 10_000}, log, random.Random(1), _no_sleep, max_run_actions=2)
+    asyncio.run(lim.acquire("navigate", "a"))
+    asyncio.run(lim.acquire("scroll", "b"))
+    with pytest.raises(StopCrawl, match="action cap"):
+        asyncio.run(lim.acquire("replay", "c"))

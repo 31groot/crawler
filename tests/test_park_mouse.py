@@ -48,11 +48,14 @@ def test_idle_gesture_drifts_up_without_requests():
             await page.set_content(TALL_FEED)
             await page.evaluate("window.scrollTo(0, 3000)")
             src = BrowserSource.__new__(BrowserSource)  # only idle() is exercised
-            src.page, src.rng, src.log = page, random.Random(5), lambda *a, **k: None
+            src.page, src.rng, src.section = page, random.Random(5), "reels"
+            logged = []
+            src.log = lambda type_, **k: logged.append((type_, k))
             await src.idle(3.0)
             y = await page.evaluate("window.scrollY")
             hovered = await page.evaluate("document.querySelector(':hover:not(html):not(body)')?.tagName ?? ''")
             await b.close()
-            return y, hovered, requests
-    y, hovered, requests = asyncio.run(run())
+            return y, hovered, requests, logged
+    y, hovered, requests, logged = asyncio.run(run())
     assert 2500 <= y < 3000 and hovered == "" and requests == []  # net drift is upward, never toward load-more
+    assert logged[-1][0] == "idle_gesture" and logged[-1][1]["page_requests"] == 0  # self-sent requests are logged

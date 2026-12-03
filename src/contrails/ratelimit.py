@@ -40,8 +40,10 @@ class RunLog:
 
 
 class RateLimiter:
-    def __init__(self, cfg: dict, log: RunLog, rng: random.Random | None = None, sleep=asyncio.sleep):
+    def __init__(self, cfg: dict, log: RunLog, rng: random.Random | None = None, sleep=asyncio.sleep,
+                 max_run_actions: int | None = None):
         self.cfg, self.log, self.sleep = cfg, log, sleep
+        self.max_run_actions = max_run_actions  # hard per-run budget (--max-actions)
         self.rng = rng or random.Random()
         now = time.time()
         self.actions = [t for t in log.timestamps("action") if now - t < 86400]
@@ -56,6 +58,9 @@ class RateLimiter:
         """Wait a human-like pause (times `factor`), then record the action.
         `during(seconds)`, if given, fills the pause (e.g. idle mouse movement) instead of a plain sleep.
         Raises StopCrawl instead of sleeping through a cap."""
+        if self.max_run_actions is not None and len(self.waits) >= self.max_run_actions:
+            self.log("warning", what="action cap", actions=len(self.waits))
+            raise StopCrawl(f"action cap reached ({len(self.waits)} actions)")
         now = time.time()
         hour = sum(1 for t in self.actions if now - t < 3600)
         day = len([t for t in self.actions if now - t < 86400])
