@@ -1,0 +1,184 @@
+"""Phase 4: replay request building, page_info, checkpoint, paging loop, stall ladder, kill-and-resume."""
+import asyncio
+import gzip
+import json
+import random
+from pathlib import Path
+from urllib.parse import parse_qs
+
+import pytest
+
+from contrails.capture import PageResult
+from contrails.checkpoint import Checkpoint
+from contrails.extractors import decode, page_info
+from contrails.ratelimit import RateLimiter, RunLog, StopCrawl
+from contrails.store import Store
+from contrails.worker import _b36, crawl_one, next_request
+
+FX = Path(__file__).parent / "fixtures"
+
+
+def test_next_request_changes_only_cursor_and_req():
+    variables = {"count": 10, "cursor": "OLD", "id": "COLL", "scale": 1, "__relay_internal__pv__X": False}
+    post = ("av=1&__user=1&__a=1&__req=1z&__dyn=abc&fb_dtsg=TOKEN&jazoest=123&lsd=L&"
+            "fb_api_req_friendly_name=Q&variables=" + json.dumps(variables) + "&doc_id=99")
+    before, after = parse_qs(post), parse_qs(next_request(post, "NEW"))
+    assert after["__req"] == ["20"]  # base36 1z + 1
+    assert json.loads(after["variables"][0]) == {**variables, "cursor": "NEW"}
+    assert {k: v for k, v in after.items() if k not in ("__req", "variables")} == \
+           {k: v for k, v in before.items() if k not in ("__req", "variables")}
+
+
+def test_b36():
+    assert [_b36(n) for n in (0, 35, 36, 71)] == ["0", "z", "10", "1z"]
+
+
+def _data(name: str, query: str = "") -> dict:
+    raw = gzip.decompress((FX / name).read_bytes())
+    return next(d for q, d in decode("x", raw) if query in q)
+
+
+def test_page_info_from_fixtures():
+    assert page_info("reels", _data("reels_0011.json.gz"))["has_next_page"] is False
+    pi = page_info("posts", _data("posts_0010.json.gz"))
+    assert pi["has_next_page"] is True and pi["end_cursor"]
+    assert page_info("reels", _data("reels_page.html.gz", "TopAppSection"))["has_next_page"] is True
+    assert page_info("photos", _data("photos_page.html.gz", "TopAppSection"))["has_next_page"] is False
+    assert page_info("posts", _data("reels_0011.json.gz")) is None  # other section's connection is ignored
+
+
+def test_checkpoint_roundtrip(tmp_path):
+    c = Checkpoint(tmp_path / "s.sqlite")
+    assert c.get("reels")["status"] == "new"
+    c.save("reels", cursor="c3", pages=3, status="running")
+    c.close()
+    c = Checkpoint(tmp_path / "s.sqlite")
+    assert (c.get("reels")["cursor"], c.get("reels")["pages"], c.get("reels")["status"]) == ("c3", 3, "running")
+    with pytest.raises(ValueError):
+        c.save("reels", bogus=1)
+
+
+class FakeSource:
+    """Page N lives at cursor f"c{N}"; page 0 comes with open() like the HTML page.
+
+    stalls: how many next_page calls return None before pages flow; kill_at: page index that raises CancelledError.
+    """
+
+    def __init__(self, store: Store, pages: list[list[str]], stalls: int = 0, kill_at: int | None = None,
+                 block_at_level: int | None = None):
+        self.store, self.pages, self.stalls, self.kill_at, self.block_at_level = store, pages, stalls, kill_at, block_at_level
+        self.calls, self.recovers = [], []
+
+    def _serve(self, n: int) -> PageResult:
+        new = self.store.append("reels", [{"id": i} for i in self.pages[n]])
+        return PageResult(end_cursor=f"c{n + 1}", has_next=n + 1 < len(self.pages), new_items=new)
+
+    async def open(self, resume_cursor):
+        if resume_cursor:
+            return resume_cursor, True
+        r = self._serve(0)
+        return r.end_cursor, r.has_next
+
+    async def next_page(self, cursor):
+        n = int(cursor[1:])
+        self.calls.append(n)
+        if n == self.kill_at:
+            raise asyncio.CancelledError
+        if self.stalls:
+            self.stalls -= 1
+            return None
+        return self._serve(n)
+
+    async def recover(self, level):
+        self.recovers.append(level)
+        if level == self.block_at_level:
+            raise StopCrawl("guard: checkpoint")
+
+
+async def _no_sleep(_):
+    pass
+
+
+def _env(tmp_path):
+    log = RunLog(tmp_path / "log.jsonl")
+    lim = RateLimiter({"min_wait_s": 3, "max_wait_s": 10, "median_wait_s": 4.5, "max_actions_per_hour": 10_000,
+                       "max_actions_per_day": 10_000}, log, random.Random(1), _no_sleep)
+    return log, lim, Checkpoint(tmp_path / "state.sqlite"), Store(tmp_path)
+
+
+PAGES = [[f"r{p}_{i}" for i in range(3)] for p in range(6)]  # 6 pages x 3 items
+
+
+def _run(source, ckpt, lim, log, max_pages=100, max_items=10_000):
+    return asyncio.run(crawl_one(source, ckpt, lim, log, "reels", max_pages, max_items, lambda: 0))
+
+
+def _ids(tmp_path):
+    return [json.loads(line)["id"] for line in (tmp_path / "reels.jsonl").read_text().splitlines()]
+
+
+def _events(tmp_path, type_):
+    return [e for e in map(json.loads, (tmp_path / "log.jsonl").read_text().splitlines()) if e["type"] == type_]
+
+
+def test_full_crawl_reaches_end(tmp_path):
+    log, lim, ckpt, store = _env(tmp_path)
+    assert _run(FakeSource(store, PAGES), ckpt, lim, log) == "end of feed"
+    st = ckpt.get("reels")
+    assert (st["status"], st["has_next"], st["pages"], len(_ids(tmp_path))) == ("done", 0, 5, 18)
+
+
+def test_kill_and_resume(tmp_path):
+    log, lim, ckpt, store = _env(tmp_path)
+    with pytest.raises(asyncio.CancelledError):
+        _run(FakeSource(store, PAGES, kill_at=4), ckpt, lim, log)  # killed while fetching page 4
+    st = ckpt.get("reels")
+    assert (st["cursor"], st["status"], st["pages"]) == ("c4", "running", 3)  # pages 1-3 checkpointed
+
+    src = FakeSource(store, PAGES)  # a fresh process
+    assert _run(src, ckpt, lim, log) == "end of feed"
+    assert src.calls == [4, 5]  # resumed at the saved cursor, not page 1
+    st = ckpt.get("reels")
+    ids = _ids(tmp_path)
+    assert (st["status"], st["resumes"], st["pages"]) == ("done", 1, 5)
+    assert len(ids) == len(set(ids)) == 18  # no duplicates, nothing missing
+    assert _run(FakeSource(store, PAGES), ckpt, lim, log) == "already done"
+
+
+def test_stall_ladder_recovers(tmp_path):
+    log, lim, ckpt, store = _env(tmp_path)
+    src = FakeSource(store, PAGES, stalls=2)
+    assert _run(src, ckpt, lim, log) == "end of feed"
+    assert src.recovers == [2]  # rung 1: same cursor with a doubled wait; rung 2: reload
+    st = ckpt.get("reels")
+    assert (st["stalls"], st["recoveries"], st["status"]) == (2, 1, "done")
+    assert [e["level"] for e in _events(tmp_path, "stall")] == [1, 2]
+    assert [w["factor"] for w in _events(tmp_path, "wait")][:2] == [1.0, 2.0]
+
+
+def test_stall_ladder_gives_up(tmp_path):
+    log, lim, ckpt, store = _env(tmp_path)
+    src = FakeSource(store, PAGES, stalls=99)
+    assert _run(src, ckpt, lim, log) == "stalled"
+    assert src.recovers == [2, 3]
+    st = ckpt.get("reels")
+    assert (st["status"], st["stalls"], st["cursor"]) == ("stalled", 4, "c1")  # cursor kept for a later resume
+    src = FakeSource(store, PAGES)  # next run resumes a stalled section from its cursor
+    assert _run(src, ckpt, lim, log) == "end of feed" and src.calls[0] == 1
+
+
+def test_guard_stop_during_ladder_is_not_retried(tmp_path):
+    log, lim, ckpt, store = _env(tmp_path)
+    src = FakeSource(store, PAGES, stalls=99, block_at_level=2)
+    with pytest.raises(StopCrawl):
+        _run(src, ckpt, lim, log)
+    assert src.recovers == [2] and src.calls == [1, 1]
+
+
+def test_page_cap_keeps_cursor_for_next_run(tmp_path):
+    log, lim, ckpt, store = _env(tmp_path)
+    assert _run(FakeSource(store, PAGES), ckpt, lim, log, max_pages=2) == "page cap reached"
+    st = ckpt.get("reels")
+    assert (st["cursor"], st["status"]) == ("c3", "running")
+    src = FakeSource(store, PAGES)
+    assert _run(src, ckpt, lim, log) == "end of feed" and src.calls == [3, 4, 5]

@@ -1,16 +1,20 @@
 """One account's browser session: profile lock, page-state guard, and the section crawl loop."""
 import asyncio
 import fcntl
+import json
 import os
 import random
 from contextlib import asynccontextmanager
 from enum import Enum
 from pathlib import Path
 from typing import Callable
+from urllib.parse import parse_qsl, urlencode
 
 from playwright.async_api import BrowserContext, Page, Playwright, async_playwright
 
-from contrails.capture import BLOCKED_TYPES, Capture
+from contrails.capture import BLOCKED_TYPES, Capture, PageResult
+from contrails.checkpoint import Checkpoint
+from contrails.extractors import PAGINATION_QUERY
 from contrails.ratelimit import RateLimiter, RunLog, StopCrawl, percentile
 from contrails.resolver import FB, ProfileRef, on_home, on_profile, section_url
 
@@ -163,17 +167,202 @@ async def human_scroll(page: Page, rng: random.Random, log: RunLog) -> None:
         await asyncio.sleep(rng.uniform(0.15, 0.6))
 
 
-async def crawl_section(cfg: dict, account: str, ref: ProfileRef, section: str, max_pages: int, max_items: int,
-                        log: RunLog) -> dict:
-    """Headed crawl of one section up to max_pages scroll steps or max_items items. Returns the run summary."""
+REPLAY_TIMEOUT_S = 20
+TEMPLATE_SCROLLS = 3
+_FETCH_JS = """async ({url, body, headers}) => {
+  const r = await fetch(url, {method: "POST", body, headers, credentials: "include"});
+  await r.text();
+  return r.status;
+}"""
+
+
+def _b36(n: int) -> str:
+    digits = "0123456789abcdefghijklmnopqrstuvwxyz"
+    out = ""
+    while True:
+        n, r = divmod(n, 36)
+        out = digits[r] + out
+        if n == 0:
+            return out
+
+
+def next_request(post_data: str, cursor: str) -> str:
+    """The page's own pagination request with only variables.cursor changed (and __req stepped like the page does)."""
+    fields = []
+    for k, v in parse_qsl(post_data, keep_blank_values=True):
+        if k == "variables":
+            variables = json.loads(v)
+            variables["cursor"] = cursor
+            v = json.dumps(variables, separators=(",", ":"), ensure_ascii=False)
+        elif k == "__req":
+            v = _b36(int(v, 36) + 1)
+        fields.append((k, v))
+    return urlencode(fields)
+
+
+class BrowserSource:
+    """Pages of one section, fetched by replaying the page's own latest pagination request in-page."""
+
+    def __init__(self, page: Page, cap: Capture, limiter: RateLimiter, log: RunLog, rng: random.Random,
+                 ref: ProfileRef, section: str, markers: dict):
+        self.page, self.cap, self.limiter, self.log, self.rng = page, cap, limiter, log, rng
+        self.ref, self.section, self.markers = ref, section, markers
+        self.query = PAGINATION_QUERY[section]
+        self.target = section_url(ref, section)
+
+    async def guard(self) -> None:
+        await guard(self.page, self.log, self.markers[self.section], lambda u: on_profile(u, self.ref), PageState.PROFILE_OK)
+        self.cap.check()
+
+    async def _load(self) -> tuple[str | None, bool]:
+        """Open the section and scroll until the page makes its own pagination request (the template)."""
+        self.cap.set_section(self.section)
+        await self.limiter.acquire("navigate", self.target)
+        await self.page.goto(self.target, wait_until="domcontentloaded")
+        await settle(self.page)
+        await self.cap.drain()
+        await self.guard()
+        for i in range(TEMPLATE_SCROLLS):
+            pi = self.cap.page_info
+            if self.query in self.cap.templates or (pi and not pi["has_next_page"]):
+                break
+            await self.limiter.acquire("scroll", f"{self.section} template {i + 1}")
+            await human_scroll(self.page, self.rng, self.log)
+            await settle(self.page)
+            await self.cap.drain()
+            await self.guard()
+        pi = self.cap.page_info or {}
+        return pi.get("end_cursor"), bool(pi.get("has_next_page"))
+
+    async def open(self, resume_cursor: str | None) -> tuple[str | None, bool]:
+        cursor, has_next = await self._load()
+        if resume_cursor:
+            return resume_cursor, True
+        return cursor, has_next
+
+    async def next_page(self, cursor: str | None) -> PageResult | None:
+        t = self.cap.templates.get(self.query)
+        if not t or not t["post_data"]:
+            self.log("warning", what="no replay template", section=self.section)
+            return None
+        self.cap.results.pop(cursor, None)
+        try:
+            await self.page.evaluate(_FETCH_JS, {"url": t["url"], "body": next_request(t["post_data"], cursor),
+                                                 "headers": t["headers"]})
+        except Exception as e:
+            self.log("warning", what="replay failed", section=self.section, error=str(e)[:200])
+            return None
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + REPLAY_TIMEOUT_S
+        while cursor not in self.cap.results and loop.time() < deadline:
+            await asyncio.sleep(0.2)
+        await self.cap.drain()
+        await self.guard()
+        return self.cap.results.pop(cursor, None)
+
+    async def recover(self, level: int) -> None:
+        """Ladder rung 2: reload the section for a fresh template. Rung 3: go home first, then reload."""
+        self.log("recovery_attempt", section=self.section, level=level)
+        if level >= 3:
+            await self.limiter.acquire("navigate", FB)
+            await self.page.goto(FB, wait_until="domcontentloaded")
+            await settle(self.page)
+            await guard(self.page, self.log, self.markers["home"], on_home, PageState.LOGGED_IN)
+        await self._load()
+
+
+async def paginate(source, ckpt: Checkpoint, limiter: RateLimiter, log: RunLog, section: str, cursor: str | None,
+                   max_pages: int, max_items: int, items_seen: Callable[[], int]) -> str:
+    """Replay pages from `cursor` until the end, a cap, or the stall ladder gives up. Checkpoints every page.
+
+    Stall ladder: 1) same cursor after a doubled wait, 2) reload the section, 3) home then reload,
+    4) mark the section stalled. A guard StopCrawl is never retried: it propagates immediately.
+    """
+    pages = level = 0
+    while True:
+        if pages >= max_pages:
+            return "page cap reached"
+        if items_seen() >= max_items:
+            return "item cap reached"
+        await limiter.acquire("replay", f"{section} page", factor=2.0 if level == 1 else 1.0)
+        res = await source.next_page(cursor)
+        st = ckpt.get(section)
+        progressed = res is not None and (res.new_items > 0 or not res.has_next or res.end_cursor != cursor)
+        if progressed:
+            pages += 1
+            cursor = res.end_cursor or cursor
+            ckpt.save(section, cursor=cursor, has_next=int(res.has_next), pages=st["pages"] + 1,
+                      items=st["items"] + res.new_items, recoveries=st["recoveries"] + (level > 0),
+                      status="running" if res.has_next else "done")
+            if level:
+                log("recovery", section=section, level=level)
+            level = 0
+            if not res.has_next:
+                log("end_of_feed", section=section)
+                return "end of feed"
+            continue
+        level += 1
+        ckpt.save(section, stalls=st["stalls"] + 1)
+        log("stall", section=section, level=level, why="no response" if res is None else "no progress")
+        if level == 4:
+            ckpt.save(section, status="stalled")
+            return "stalled"
+        if level in (2, 3):
+            await source.recover(level)
+
+
+async def crawl_one(source, ckpt: Checkpoint, limiter: RateLimiter, log: RunLog, section: str,
+                    max_pages: int, max_items: int, items_seen: Callable[[], int]) -> str:
+    """Open a section (fresh or resumed from its checkpoint) and paginate it."""
+    st = ckpt.get(section)
+    if st["status"] == "done":
+        log("skip", section=section, why="already done")
+        return "already done"
+    resume = st["cursor"] if st["status"] in ("running", "stalled", "blocked") and st["cursor"] else None
+    if resume:
+        ckpt.save(section, resumes=st["resumes"] + 1)
+        log("resume", section=section, pages_done=st["pages"])
+    ckpt.save(section, status="running")
+    cursor, has_next = await source.open(resume)
+    if not has_next:
+        ckpt.save(section, cursor=cursor, has_next=0, status="done")
+        log("end_of_feed", section=section)
+        return "end of feed"
+    ckpt.save(section, cursor=cursor, has_next=1)
+    return await paginate(source, ckpt, limiter, log, section, cursor, max_pages, max_items, items_seen)
+
+
+async def scroll_section(page: Page, cap: Capture, limiter: RateLimiter, log: RunLog, rng: random.Random,
+                         ref: ProfileRef, section: str, markers: dict, max_pages: int) -> str:
+    """Sections without a known pagination query (photos, about): load, then scroll up to max_pages."""
+    cap.set_section(section)
+    target = section_url(ref, section)
+    check = lambda: guard(page, log, markers[section], lambda u: on_profile(u, ref), PageState.PROFILE_OK)
+    await limiter.acquire("navigate", target)
+    await page.goto(target, wait_until="domcontentloaded")
+    await settle(page)
+    await check()
+    for i in range(max_pages):
+        await limiter.acquire("scroll", f"{section} page {i + 1}")
+        await human_scroll(page, rng, log)
+        await settle(page)
+        await check()
+        cap.check()
+    return "page cap reached"
+
+
+async def crawl_sections(cfg: dict, account: str, ref: ProfileRef, sections: list[str], max_pages: int,
+                         max_items: int, log: RunLog) -> dict:
+    """Headed crawl of the given sections, in order, resuming from output/<key>/state.sqlite."""
     rng = random.Random()
     limiter = RateLimiter(cfg["ratelimit"], log, rng)
-    cap = Capture(Path(cfg["output_dir"]) / ref.key / "raw" / section, log)
+    profile_dir = Path(cfg["output_dir"]) / ref.key
+    cap = Capture(profile_dir, log)
+    ckpt = Checkpoint(profile_dir / "state.sqlite")
     markers = cfg["guard"]
-    target = section_url(ref, section)
-    reason, pages = "page cap reached", 0
-    log("start", account=account, profile=ref.key, section=section, target=target, max_pages=max_pages,
-        max_items=max_items)
+    results: dict[str, str] = {}
+    reason, current = "finished", None
+    log("start", account=account, profile=ref.key, sections=sections, max_pages=max_pages, max_items=max_items)
 
     async def route(r):
         if r.request.resource_type in BLOCKED_TYPES:
@@ -194,36 +383,35 @@ async def crawl_section(cfg: dict, account: str, ref: ProfileRef, section: str, 
             await guard(page, log, markers["home"], on_home, PageState.LOGGED_IN)
 
             cap.recording = True
-            await limiter.acquire("navigate", target)
-            await page.goto(target, wait_until="domcontentloaded")
-            await settle(page)
-            await guard(page, log, markers[section], lambda u: on_profile(u, ref), PageState.PROFILE_OK)
-            cap.check()
-
-            for pages in range(1, max_pages + 1):
-                if len(cap.item_ids) >= max_items:
-                    reason, pages = "item cap reached", pages - 1
+            items_seen = lambda: len(cap.item_ids)
+            for current in sections:
+                if items_seen() >= max_items:
+                    reason = "item cap reached"
                     break
-                await limiter.acquire("scroll", f"{section} page {pages}")
-                await human_scroll(page, rng, log)
-                await settle(page)
-                await guard(page, log, markers[section], lambda u: on_profile(u, ref), PageState.PROFILE_OK)
-                cap.check()
+                if current in PAGINATION_QUERY:
+                    src = BrowserSource(page, cap, limiter, log, rng, ref, current, markers)
+                    results[current] = await crawl_one(src, ckpt, limiter, log, current, max_pages, max_items, items_seen)
+                else:
+                    results[current] = await scroll_section(page, cap, limiter, log, rng, ref, current, markers, max_pages)
+                log("section_done", section=current, result=results[current])
         except StopCrawl as e:
             reason = str(e)
+            if current:
+                ckpt.save(current, status="blocked")
         except asyncio.CancelledError:
             reason = "interrupted"
             raise
         finally:
             await cap.drain()
-            if reason == "page cap reached" and cap.stop_reason:  # signal raised by a late response
+            if reason == "finished" and cap.stop_reason:  # signal raised by a late response
                 reason = cap.stop_reason
             summary = {
-                "reason": reason, "scroll_pages": pages, "actions": len(limiter.waits),
+                "reason": reason, "sections": results, "checkpoint": ckpt.all(), "actions": len(limiter.waits),
                 "requests": cap.requests, "blocked_media": cap.blocked, "raw_saved": cap.saved, "items_seen": len(cap.item_ids),
                 "wait_s": {"min": percentile(limiter.waits, 0), "median": percentile(limiter.waits, 0.5),
                            "p90": percentile(limiter.waits, 0.9), "max": percentile(limiter.waits, 1)},
             }
             log("stop", reason=reason)
             log("summary", **summary)
+            ckpt.close()
     return summary

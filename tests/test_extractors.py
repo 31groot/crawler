@@ -144,6 +144,9 @@ class _Req:
     resource_type, frame = "xhr", _Frame()
     post_data = "fb_api_req_friendly_name=ProfileCometTimelineFeedRefetchQuery&doc_id=1&variables=%7B%7D&fb_dtsg=SECRET"
 
+    async def all_headers(self) -> dict:
+        return {"content-type": "application/x-www-form-urlencoded", "x-fb-lsd": "tok", "cookie": "c_user=1"}
+
 
 class _Resp:
     url, status, request = "https://www.facebook.com/api/graphql/", 200, _Req()
@@ -160,9 +163,16 @@ def test_capture_saves_raw_then_counts_items(tmp_path):
     from contrails.capture import Capture
     from contrails.ratelimit import RunLog
     body = gzip.decompress((FX / "posts_0010.json.gz").read_bytes())
-    cap = Capture(tmp_path / "raw" / "posts", RunLog(tmp_path / "log.jsonl"))
+    cap = Capture(tmp_path, RunLog(tmp_path / "log.jsonl"))
+    cap.set_section("posts")
     cap.recording = True
     asyncio.run(cap._on_response(_Resp(body)))
     assert gzip.decompress((tmp_path / "raw/posts/0000.json.gz").read_bytes()) == body  # byte-exact raw
     assert "SECRET" not in (tmp_path / "raw/posts/0000.meta.json").read_text()
     assert len(cap.item_ids) == 3 and cap.stop_reason is None
+    assert len((tmp_path / "posts.jsonl").read_text().splitlines()) == 3  # records appended live
+    res = cap.results[None]  # keyed by the request's cursor (none in this fake request)
+    assert res.new_items == 3 and res.has_next is True and res.end_cursor
+    t = cap.templates["ProfileCometTimelineFeedRefetchQuery"]  # replay template, memory only
+    assert t["headers"] == {"content-type": "application/x-www-form-urlencoded", "x-fb-lsd": "tok"}  # no cookie
+    assert not any("SECRET" in p.read_text(errors="ignore") for p in tmp_path.rglob("*.json"))

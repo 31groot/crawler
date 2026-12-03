@@ -15,3 +15,6 @@ Running list, folded into the README in Phase 9.
 - **Only video attachments are verified in posts.** Photo, link and shared-post attachments are stored as `{type, id, unverified: true}` until a sample exists (see SCHEMA.md §5).
 - **A reel and its timeline post can report slightly different counts.** They come from responses captured at different times, and reels round shares and plays ("4.5K"). The post record is exact for shares.
 - **`rebuild` re-decodes every raw file of a profile.** That's fast here (0.7 s for 49 files), but it grows with profile size. Phase 4 can append per page with `Store.append` instead.
+- **Photos pagination is unverified.** The sample profile has 1 photo, so its pagination query is unknown. `photos` (and `about`) use the capped scroll loop instead of replay.
+- **Replays have no visible scrolling between them.** After the page makes its own first pagination request, later pages are fetched by replaying that request in-page (only `cursor` and `__req` change), paced by the same limiter as scrolls. To Facebook, the request pattern is identical to the page's own; the missing scroll gestures are the difference.
+- **Responses with GraphQL errors stop the crawl** instead of entering the stall ladder (Phase 1 safety rule). The ladder handles timeouts, empty pages and pages that make no progress.

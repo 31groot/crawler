@@ -10,7 +10,7 @@ from playwright.async_api import BrowserContext, async_playwright
 from contrails.ratelimit import RunLog
 from contrails.store import rebuild
 from contrails.resolver import FB, SECTIONS, normalize, on_home, section_url
-from contrails.worker import PageState, crawl_section, read_state, session
+from contrails.worker import PageState, crawl_sections, read_state, session
 
 LOGIN_TIMEOUT_S = 600
 
@@ -90,7 +90,8 @@ def main(argv: list[str] | None = None) -> int:
     sub.choices["check"].add_argument("--headless", action="store_true", default=None)
     c = sub.add_parser("crawl")
     c.add_argument("url")
-    c.add_argument("--section", choices=list(SECTIONS), default="reels")
+    c.add_argument("--sections", default="reels",
+                   help=f"comma-separated, crawled in this order; known: {','.join(SECTIONS)}")
     c.add_argument("--account", help="default: the active account")
     c.add_argument("--max-pages", type=int)
     c.add_argument("--max-items", type=int, help="stop once this many reels/posts/photos have been seen")
@@ -118,10 +119,14 @@ def main(argv: list[str] | None = None) -> int:
             ref = normalize(args.url)
         except ValueError as e:
             raise SystemExit(str(e))
+        sections = [s.strip() for s in args.sections.split(",") if s.strip()]
+        if unknown := [s for s in sections if s not in SECTIONS]:
+            raise SystemExit(f"unknown sections {unknown}; known: {', '.join(SECTIONS)}")
         account = args.account or active_account(cfg)
-        plan = {"account": account, "profile": ref.key, "section": args.section,
-                "target": section_url(ref, args.section),
-                "raw_dir": str(Path(cfg["output_dir"]) / ref.key / "raw" / args.section),
+        profile_dir = Path(cfg["output_dir"]) / ref.key
+        plan = {"account": account, "profile": ref.key, "sections": sections,
+                "targets": [section_url(ref, s) for s in sections], "output": str(profile_dir),
+                "checkpoint": str(profile_dir / "state.sqlite"),
                 "log": str(Path(cfg["logs_dir"]) / f"{account}.jsonl"), "caps": cfg["caps"]}
         print(json.dumps(plan, indent=2))
         if cfg["caps"]["dry_run"]:
@@ -129,10 +134,10 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         log = RunLog(Path(plan["log"]))
         caps = cfg["caps"]
-        summary = asyncio.run(crawl_section(cfg, account, ref, args.section, caps["max_pages"], caps["max_items"], log))
-        summary["records"] = rebuild(Path(cfg["output_dir"]) / ref.key)  # raw is the source of truth
+        summary = asyncio.run(crawl_sections(cfg, account, ref, sections, caps["max_pages"], caps["max_items"], log))
+        summary["records"] = rebuild(profile_dir)  # raw is the source of truth
         print(json.dumps({"run_id": log.run_id, **summary}, indent=2))
-        return 0 if summary["reason"] in ("page cap reached", "item cap reached") else 1
+        return 0 if summary["reason"] in ("finished", "item cap reached") else 1
 
     account = args.account or active_account(cfg)
     if args.cmd == "browse":

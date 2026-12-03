@@ -2,13 +2,26 @@
 import asyncio
 import gzip
 import json
+import re
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from playwright.async_api import Page, Request, Response
 
-from contrails.extractors import decode, item_ids
+from contrails.extractors import EXTRACTORS, PAGINATION_QUERY, decode, page_info
 from contrails.ratelimit import RunLog, StopCrawl
+from contrails.store import Store
+
+# Headers copied from the page's own request into a replay; the browser sets everything else itself.
+_REPLAY_HEADERS = re.compile(r"^(content-type|accept|x-[a-z0-9-]+)$")
+
+
+@dataclass
+class PageResult:
+    end_cursor: str | None
+    has_next: bool
+    new_items: int
 
 BLOCKED_TYPES = {"image", "media", "font"}
 KEEP_FIELDS = ("fb_api_req_friendly_name", "doc_id", "variables")  # drops fb_dtsg, lsd, __user, av, ...
@@ -45,16 +58,33 @@ def strip_query(url: str) -> str:
 
 
 class Capture:
-    def __init__(self, raw_dir: Path, log: RunLog):
-        raw_dir.mkdir(parents=True, exist_ok=True)
-        self.dir, self.log = raw_dir, log
-        existing = [int(p.name[:4]) for p in raw_dir.iterdir() if p.name[:4].isdigit()]
-        self.next = max(existing, default=-1) + 1  # never overwrite earlier captures
+    """Saves raw responses for the current section, appends their records, and tracks pagination.
+
+    The latest pagination request (the replay template) is kept in memory only: it carries session tokens.
+    """
+
+    def __init__(self, profile_dir: Path, log: RunLog):
+        self.profile_dir, self.log = profile_dir, log
+        self.store = Store(profile_dir)
+        self.section: str | None = None
         self.recording = False  # raw saving starts at the target page; requests are logged from the start
         self.saved = self.requests = self.blocked = 0
         self.stop_reason: str | None = None
         self.item_ids: set[str] = set()  # reels/posts/photos seen, for --max-items
+        self.templates: dict[str, dict] = {}  # friendly name -> {url, post_data, headers}; memory only
+        self.page_info: dict | None = None  # latest page_info of the current section
+        self.results: dict[str | None, PageResult] = {}  # request cursor -> result, current section
         self._tasks: set[asyncio.Task] = set()
+
+    def set_section(self, section: str) -> None:
+        self.section = section
+        self.dir = self.profile_dir / "raw" / section
+        self.dir.mkdir(parents=True, exist_ok=True)
+        existing = [int(p.name[:4]) for p in self.dir.iterdir() if p.name[:4].isdigit()]
+        self.next = max(existing, default=-1) + 1  # never overwrite earlier captures
+        self.page_info = None
+        self.templates.clear()
+        self.results.clear()
 
     def attach(self, page: Page) -> None:
         self.page = page
@@ -102,10 +132,10 @@ class Capture:
         (self.dir / f"{n:04d}.meta.json").write_text(json.dumps(meta, indent=1))
         self.saved += 1
         self.log(kind, file=name, status=resp.status, bytes=len(body), friendly_name=meta.get("fb_api_req_friendly_name"))
-        try:  # counting only; a decoding problem must never stop or lose a capture
-            self.item_ids |= item_ids(decode(meta.get("fb_api_req_friendly_name", ""), body))
+        try:  # the raw file is already safe; a decoding problem must never stop or lose a capture
+            await self._after_save(req, resp.url, meta, body, post)
         except Exception as e:
-            self.log("warning", what="item count failed", file=name, error=str(e)[:200])
+            self.log("warning", what="extract failed", file=name, error=str(e)[:200])
 
         # safety signals, checked only after the raw bytes are on disk
         errs = top_level_errors(body) if kind == "graphql" else []
@@ -114,6 +144,26 @@ class Capture:
         if reason:
             self.log("warning", what=reason, errors=str(errs)[:500])
             self.stop_reason = self.stop_reason or reason
+
+    async def _after_save(self, req: Request, url: str, meta: dict, body: bytes, post: str | None) -> None:
+        """Append records (dedup by id), then note page_info and the per-cursor result for the paging loop."""
+        friendly = meta.get("fb_api_req_friendly_name", "")
+        new, last_pi = 0, None
+        for _, data in decode(friendly, body):
+            for kind, fn in EXTRACTORS.items():
+                records = fn(data)
+                self.item_ids |= {r["id"] for r in records}
+                added = self.store.append(kind, records)
+                new += added if kind == self.section else 0
+            pi = page_info(self.section, data) if self.section else None
+            if pi:
+                self.page_info = last_pi = pi
+        if friendly and friendly == PAGINATION_QUERY.get(self.section):
+            headers = {k: v for k, v in (await req.all_headers()).items() if _REPLAY_HEADERS.match(k)}
+            self.templates[friendly] = {"url": url, "post_data": post, "headers": headers}
+            cursor = json.loads(meta.get("variables") or "{}").get("cursor")
+            self.results[cursor] = PageResult(end_cursor=(last_pi or {}).get("end_cursor"),
+                                              has_next=bool((last_pi or {}).get("has_next_page")), new_items=new)
 
     async def _on_finished(self, req: Request) -> None:
         if not req.url.startswith("http"):

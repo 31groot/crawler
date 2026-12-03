@@ -335,3 +335,23 @@ EXTRACTORS = {"reels": extract_reels, "posts": extract_posts, "photos": extract_
 def item_ids(responses: list[tuple[str, dict]]) -> set[str]:
     """Ids of every reel/post/photo in these responses (used for the --max-items cap)."""
     return {r["id"] for _, data in responses for fn in EXTRACTORS.values() for r in fn(data)}
+
+
+# ---------- pagination (SCHEMA.md §7-8) ----------
+
+PAGINATION_QUERY = {
+    "reels": "ProfileCometAppCollectionReelsRendererPaginationQuery",
+    "posts": "ProfileCometTimelineFeedRefetchQuery",
+}
+_CONNECTION = {"reels": "aggregated_fb_shorts", "posts": "timeline_list_feed_units", "photos": "pageItems"}
+
+
+def page_info(section: str, data: dict) -> dict | None:
+    """The last {end_cursor, has_next_page} of this section's connection in a response, if any."""
+    key = _CONNECTION.get(section)
+    found = None
+    for conn in find_all(data, key) if key else ():
+        pi = dig(conn, "page_info")
+        if isinstance(pi, dict) and "has_next_page" in pi:
+            found = {"end_cursor": pi.get("end_cursor"), "has_next_page": bool(pi["has_next_page"])}
+    return found
