@@ -10,7 +10,7 @@ Do one phase at a time. Each phase ends with a commit, a short summary, and a st
 | 1 | Raw capture, rate limiter, guard | done |
 | 2 | Schema inspection (**stop for approval**) | done |
 | 3 | Extractors, store, tests | done |
-| 4 | Pagination, checkpoint, resume | in progress: 4a (reels) done; 4b posts, 4c photos+about next |
+| 4 | Pagination, checkpoint, resume | 4a reels + 4b posts done (live, end of feed); 4c photos pagination skipped (unverified) |
 | 5 | Run report and profile status | not started |
 | 6 | Media and ffmpeg | not started |
 | 7 | 8-profile crawl in background | not started |
