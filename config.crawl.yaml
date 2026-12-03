@@ -1,0 +1,6 @@
+# Phase 7 production crawl caps. Use: contrails --config config.crawl.yaml crawl --file urls.txt
+# Values are placeholders until Phase 5 run reports show what is safe.
+caps:
+  max_pages: 500
+  max_items: 20000
+  dry_run: false

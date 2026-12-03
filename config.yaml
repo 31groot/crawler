@@ -1,0 +1,21 @@
+# Base config. Overlay files (e.g. config.crawl.yaml) are merged on top with --config.
+
+# Single IP, no proxies: exactly one active account, the rest are standby for failover.
+# More than one active account is refused unless every active account has its own proxy.
+accounts:
+  - {name: acct1, active: true, proxy: null}
+  - {name: acct2, active: false, proxy: null}
+  - {name: acct3, active: false, proxy: null}
+
+browser:
+  channel: chrome        # real Google Chrome, not bundled Chromium
+  headless: false
+  profiles_dir: profiles # one persistent profile per account: profiles/<name>/
+
+# Small defaults on purpose. Real runs override via config.crawl.yaml or CLI flags.
+caps:
+  max_pages: 3
+  max_items: 50
+  dry_run: false
+
+output_dir: output

@@ -1,0 +1,7 @@
+# browser profiles hold login cookies: never commit
+profiles/
+output/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
