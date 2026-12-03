@@ -1,6 +1,6 @@
 # Contrails Facebook crawler
 
-Read ARCHITECTURE.md (locked) and task.md before doing anything.
+Read ARCHITECTURE.md (locked) and docs/ASSIGNMENT.md before doing anything.
 Do not change the architecture. If you think it must change, stop and ask me.
 Phase order and status live in docs/PHASES.md; ask before reordering.
 
