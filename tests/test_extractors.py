@@ -195,3 +195,15 @@ def test_rich_about_merges_overview_details_contact():
     assert a["bio"].startswith("I create music")
     assert [f["field_type"] for f in a["fields"]] == ["bio", "ratings", "address", "business_hours", "business_messenger"]
     assert [s["name"] for s in a["subpages"]] == ["Intro", "Category", "Details", "Links", "Contact info"]
+
+
+def test_rich_tiles_links_and_photos():
+    from contrails.extractors import EXTRACTORS, extract_links, extract_tile_photos
+    links = extract_links(only("rich_header.html.gz", "ProfileCometTimelineListViewRootQuery"))
+    assert links == ["https://hoo.be/johnnyvalentinee", "https://staryo.com/johnnyvalentine/message"]
+    (_, tiles), = load("rich_tiles_0011.json.gz")
+    photos = extract_tile_photos(tiles)
+    assert len(photos) == 9 and photos[0]["id"] == "1689867469253613"
+    m = photos[0]["media"][0]
+    assert (m["width"], m["height"]) == (896, 1200) and m["url"].startswith("https://scontent")
+    assert len(EXTRACTORS["photos"](tiles)) == 9  # tile photos flow into photos.jsonl

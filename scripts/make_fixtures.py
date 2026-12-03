@@ -26,7 +26,8 @@ PICKS = [
 ]
 # richer profile (100046911284829): verified, cover photo, bio, About details/contact
 RICH_PICKS = [
-    ("posts/0000.html.gz", "rich_header.html.gz", ("ProfileCometHeaderQuery",)),
+    ("posts/0000.html.gz", "rich_header.html.gz", ("ProfileCometHeaderQuery", "ProfileCometTimelineListViewRootQuery")),
+    ("posts/0011.json.gz", "rich_tiles_0011.json.gz", ()),
     ("about/0000.html.gz", "rich_about.html.gz", ("ProfileCometAboutAppSectionQuery",)),
     ("about_details/0000.html.gz", "rich_about_details.html.gz", ("ProfileCometAboutAppSectionQuery",)),
     ("about_contact/0000.html.gz", "rich_about_contact.html.gz", ("ProfileCometAboutAppSectionQuery",)),

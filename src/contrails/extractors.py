@@ -290,6 +290,40 @@ def extract_photos(data: dict) -> list[dict]:
     return out
 
 
+def _tile_sections(data: dict, kind: str) -> Iterator[dict]:
+    for ts in find_all(data, "profile_tile_sections"):
+        for e in dig(ts, "edges") or []:
+            if dig(e, "node", "profile_tile_section_type") == kind:
+                yield e["node"]
+
+
+def extract_tile_photos(data: dict) -> list[dict]:
+    """SCHEMA.md §6b: the PHOTOS intro tile (profile_tile_items.nodes[].node, __typename Photo)."""
+    out = []
+    for tile in _tile_sections(data, "PHOTOS"):
+        for items in find_all(tile, "profile_tile_items"):
+            for n in dig(items, "nodes") or []:
+                ph = n.get("node") or {}
+                if ph.get("__typename") != "Photo" or not ph.get("id"):
+                    continue
+                img = ph.get("viewer_image") or {}
+                out.append({"id": ph["id"], "kind": "photo", "url": f"https://www.facebook.com/photo/?fbid={ph['id']}",
+                            "caption": ph.get("accessibility_caption"),
+                            "media": [{"type": "photo", "id": ph["id"], "url": img.get("uri"),
+                                       "width": img.get("width"), "height": img.get("height")}]})
+    return out
+
+
+def extract_links(data: dict) -> list[str]:
+    """SCHEMA.md §3: external links from the LINKS intro tile."""
+    out: list[str] = []
+    for tile in _tile_sections(data, "LINKS"):
+        for url in find_all(tile, "external_url"):
+            if isinstance(url, str) and url not in out:
+                out.append(url)
+    return out
+
+
 def extract_about(data: dict) -> dict:
     """SCHEMA.md §3, ProfileCometAboutAppSectionQuery."""
     sec = dig(data, "user", "about_app_sections", "nodes", 0) or {}
@@ -361,7 +395,8 @@ def extract_profile(header: dict) -> dict:
     }
 
 
-EXTRACTORS = {"reels": extract_reels, "posts": extract_posts, "photos": extract_photos}
+EXTRACTORS = {"reels": extract_reels, "posts": extract_posts,
+              "photos": lambda data: extract_photos(data) + extract_tile_photos(data)}
 
 
 def item_ids(responses: list[tuple[str, dict]]) -> set[str]:

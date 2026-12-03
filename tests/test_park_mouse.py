@@ -76,3 +76,37 @@ def test_idle_gesture_at_top_never_scrolls_down():
             await b.close()
             return y
     assert asyncio.run(run()) == 0
+
+
+SCROLL_LOADER = TALL_FEED.replace("</body>", "<script>addEventListener('scroll', () => fetch("
+                                  "'https://fb.test/api/graphql/', {method: 'POST', headers: {'x-fb-friendly-name': 'LoadMore'}}),"
+                                  " {once: true});</script></body>")
+
+
+def test_idle_gesture_stops_crawl_if_page_sends_graphql():
+    import pytest
+    from contrails.ratelimit import StopCrawl
+    from contrails.worker import BrowserSource
+
+    async def run():
+        async with async_playwright() as pw:
+            b = await pw.chromium.launch(channel="chrome", headless=True)
+            page = await b.new_page(viewport={"width": 1200, "height": 800})
+            await page.route("https://fb.test/**", lambda r: r.fulfill(status=200, body="{}"))  # never leaves the machine
+            await page.set_content(SCROLL_LOADER)
+            await page.evaluate("window.scrollTo(0, 3000)")
+            await asyncio.sleep(0.3)
+            await page.evaluate("addEventListener('scroll', () => fetch('https://fb.test/api/graphql/', "
+                                "{method: 'POST', headers: {'x-fb-friendly-name': 'LoadMore'}}), {once: true})")
+            src = BrowserSource.__new__(BrowserSource)
+            src.page, src.rng, src.section = page, random.Random(5), "posts"
+            logged = []
+            src.log = lambda type_, **k: logged.append((type_, k))
+            try:
+                with pytest.raises(StopCrawl, match="LoadMore"):
+                    await src.idle(3.0)
+            finally:
+                await b.close()
+            return logged
+    logged = asyncio.run(run())
+    assert logged[-1][1]["graphql"] == ["LoadMore"]

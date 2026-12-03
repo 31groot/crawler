@@ -290,8 +290,11 @@ class BrowserSource:
             self.log("warning", what="idle gesture failed", error=str(e)[:200])
         await asyncio.sleep(max(0.0, end - loop.time()))
         self.page.remove_listener("request", on_request)
+        graphql = [s["friendly_name"] for s in seen if "/api/graphql/" in s["url"]]
         self.log("idle_gesture", section=self.section, seconds=round(seconds, 2), page_requests=len(seen),
-                 graphql=[s["friendly_name"] for s in seen if "/api/graphql/" in s["url"]], requests=seen[:20])
+                 graphql=graphql, requests=seen[:20])
+        if graphql:  # the gesture must be invisible to Facebook's data layer; anything else is a bug to fix first
+            raise StopCrawl(f"idle gesture triggered page GraphQL requests: {graphql}")
 
     async def recover(self, level: int) -> None:
         """Ladder rung 2: reload the section for a fresh template. Rung 3: go home first, then reload."""
