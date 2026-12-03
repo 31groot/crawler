@@ -317,3 +317,17 @@ def test_stopped_section_resumes_from_cursor(tmp_path):
     ckpt.save("reels", cursor="c2", has_next=1, status="stopped", pages=1)
     src = FakeSource(store, PAGES)
     assert _run(src, ckpt, lim, log) == "end of feed" and src.calls[0] == 2 and ckpt.get("reels")["resumes"] == 1
+
+
+def test_attribute_requests_splits_on_our_wheel_events():
+    from contrails.worker import attribute_requests
+    gql = lambda t, n: {"type": "fetch", "url": "https://www.facebook.com/api/graphql/", "t": t, "friendly_name": n}
+    img = {"type": "image", "url": "https://scontent/x.jpg", "t": 10.5, "friendly_name": None}
+    events = [{"event": "mouse_move", "t": 10.2}, {"event": "wheel", "t": 11.0}, {"event": "mouse_move", "t": 12.0}]
+    ours, page_own, annotated = attribute_requests([gql(10.1, "Before"), img, gql(11.4, "After")], events, start=10.0)
+    assert (ours, page_own) == (["After"], ["Before"])  # the stop rule fires only after a wheel/scroll of ours
+    assert annotated[0] == {"type": "fetch", "url": "https://www.facebook.com/api/graphql/", "friendly_name": "Before",
+                            "at_s": 0.1, "after_event": None, "since_event_s": None}
+    assert (annotated[2]["after_event"], annotated[2]["since_event_s"]) == ("wheel", 0.4)
+    mouse_only = [e for e in events if e["event"] == "mouse_move"]
+    assert attribute_requests([gql(11.4, "After")], mouse_only, 10.0)[:2] == ([], ["After"])

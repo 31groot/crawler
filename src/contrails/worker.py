@@ -168,7 +168,7 @@ async def human_scroll(page: Page, rng: random.Random, log: RunLog) -> None:
 
 
 REPLAY_TIMEOUT_S = 20
-QUIET_S, QUIET_MAX_S = 8.0, 30.0
+QUIET_S, QUIET_MAX_S = 15.0, 45.0  # live: the page's own feed loads came 9-11 s apart
 TEMPLATE_SCROLLS = 3
 _FETCH_JS = """async ({url, body, headers}) => {
   const r = await fetch(url, {method: "POST", body, headers, credentials: "include"});
@@ -199,6 +199,25 @@ def next_request(post_data: str, cursor: str) -> str:
             v = _b36(int(v, 36) + 1)
         fields.append((k, v))
     return urlencode(fields)
+
+
+SCROLL_EVENTS = ("wheel", "scroll")
+
+
+def attribute_requests(requests: list[dict], events: list[dict], start: float) -> tuple[list, list, list]:
+    """Split GraphQL requests into those sent after a wheel/scroll event of ours and the page's own.
+    Also annotate every request with its offset from `start` and from the latest gesture event before it."""
+    first_scroll = min((e["t"] for e in events if e["event"] in SCROLL_EVENTS), default=None)
+    ours, page_own, annotated = [], [], []
+    for r in requests:
+        prior = [e for e in events if e["t"] <= r["t"]]
+        last = prior[-1] if prior else None
+        annotated.append({**{k: v for k, v in r.items() if k != "t"}, "at_s": round(r["t"] - start, 3),
+                          "after_event": last["event"] if last else None,
+                          "since_event_s": round(r["t"] - last["t"], 3) if last else None})
+        if "/api/graphql/" in r["url"]:
+            (ours if first_scroll is not None and r["t"] >= first_scroll else page_own).append(r["friendly_name"])
+    return ours, page_own, annotated
 
 
 class BrowserSource:
@@ -277,15 +296,17 @@ class BrowserSource:
         return self.cap.results.pop(cursor, None)
 
     async def idle(self, seconds: float) -> None:
-        """Fill a replay wait like a reader: mouse drifts in the empty gutter, small scroll up then partly back.
+        """Fill a replay wait like a reader: the mouse drifts between empty spots in the gutter.
 
-        Net movement is upward, so the page never reaches its own load-more trigger (no extra requests).
+        Mouse-only on purpose: no wheel or scroll events, so the page has nothing to react to (a wheel-based
+        gesture was attributed a feed request live, 2026-12-03). Every gesture event is logged with its time,
+        and every request with its offset from the idle start and from the latest gesture event before it.
         """
         loop = asyncio.get_running_loop()
-        end = loop.time() + seconds
-        seen: list[dict] = []  # requests the page sends by itself while we gesture
-
-        wheel_at: float | None = None  # loop time of our first wheel event, if any
+        start = loop.time()
+        end = start + seconds
+        seen: list[dict] = []
+        events: list[dict] = []  # our gesture events: {"event", "t"}
 
         def on_request(r) -> None:
             if r.url.startswith("http"):
@@ -296,29 +317,20 @@ class BrowserSource:
         self.page.on("request", on_request)
         try:
             scroll_before = int(await self.page.evaluate("window.scrollY"))
-            await asyncio.sleep(seconds * self.rng.uniform(0.15, 0.35))
-            if await park_mouse(self.page, self.rng):
-                # Only scroll up by what is above us: at the top, an up-wheel does nothing and the "partial
-                # down" would become a net move toward load-more (seen live: it triggered page requests).
-                up = min(self.rng.randint(120, 380), int(await self.page.evaluate("window.scrollY")))
-                if up >= 40:
-                    wheel_at = loop.time()
-                    await self.page.mouse.wheel(0, -up)
-                    await asyncio.sleep(self.rng.uniform(0.6, 1.8))
-                    await self.page.mouse.wheel(0, int(up * self.rng.uniform(0.5, 0.85)))
-                await park_mouse(self.page, self.rng)
+            for _ in range(self.rng.randint(1, 3)):
+                await asyncio.sleep(max(0.0, min(end - loop.time() - 0.5, seconds * self.rng.uniform(0.15, 0.35))))
+                if await park_mouse(self.page, self.rng):
+                    events.append({"event": "mouse_move", "t": loop.time()})
             scroll_after = int(await self.page.evaluate("window.scrollY"))
         except Exception as e:  # a gesture problem must not break pacing
             self.log("warning", what="idle gesture failed", error=str(e)[:200])
         await asyncio.sleep(max(0.0, end - loop.time()))
         self.page.remove_listener("request", on_request)
-        graphql = [s for s in seen if "/api/graphql/" in s["url"]]
-        ours = [s["friendly_name"] for s in graphql if wheel_at is not None and s["t"] >= wheel_at]
-        page_own = [s["friendly_name"] for s in graphql if wheel_at is None or s["t"] < wheel_at]
-        self.log("idle_gesture", section=self.section, seconds=round(seconds, 2), scrolled=wheel_at is not None,
+        ours, page_own, annotated = attribute_requests(seen, events, start)
+        self.log("idle_gesture", section=self.section, seconds=round(seconds, 2),
+                 events=[{"event": e["event"], "at_s": round(e["t"] - start, 3)} for e in events],
                  scroll_y_before=scroll_before, scroll_y_after=scroll_after, page_requests=len(seen),
-                 graphql_after_our_scroll=ours, graphql_page_initiated=page_own,
-                 requests=[{k: v for k, v in s.items() if k != "t"} for s in seen[:20]])
+                 graphql_after_our_scroll=ours, graphql_page_initiated=page_own, requests=annotated[:30])
         if ours:  # a GraphQL request after a wheel event we sent means our gesture is visible to the data layer
             raise StopCrawl(f"idle gesture scroll triggered page GraphQL requests: {ours}")
 
