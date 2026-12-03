@@ -1,8 +1,10 @@
 """Per-profile output: profile.json plus append-only, id-deduplicated JSONL files."""
 import json
 import os
+from datetime import datetime, timezone
 from pathlib import Path
 
+from contrails.checkpoint import Checkpoint
 from contrails.extractors import (EXTRACTORS, extract_about, extract_links, extract_profile, load_responses,
                                   merge_about)
 
@@ -59,3 +61,49 @@ def rebuild(profile_dir: Path) -> dict[str, int]:
         store.write_profile({**profile, "bio": about.pop("bio"), "links": links, "about": about})
     counts["profile"] = int(profile is not None)
     return counts
+
+
+def profile_status(reason: str | None, total_items: int) -> str:
+    """ok / empty / unavailable / blocked, from the last stop reason and the stored item count."""
+    r = (reason or "").lower()
+    if "unavailable" in r:
+        return "unavailable"
+    if r.startswith("guard:") or any(s in r for s in ("rate cap", "graphql errors", "http ")):
+        return "blocked"
+    return "empty" if total_items == 0 else "ok"
+
+
+def write_run_report(profile_dir: Path, reason: str | None = None, run_id: str | None = None) -> dict:
+    """output/<key>/run_report.json. Counts come from the JSONL files; the checkpoint supplies per-section state.
+    With no reason (e.g. reextract), the previous report's last stop reason and run id are kept."""
+    path = profile_dir / "run_report.json"
+    previous = json.loads(path.read_text()) if path.exists() else {}
+    reason = reason if reason is not None else previous.get("last_stop_reason")
+    run_id = run_id or previous.get("last_run_id")
+    counts = {}
+    for kind in EXTRACTORS:
+        f = profile_dir / f"{kind}.jsonl"
+        counts[kind] = sum(1 for line in f.read_text().splitlines() if line.strip()) if f.exists() else 0
+    sections = {}
+    if (profile_dir / "state.sqlite").exists():
+        ckpt = Checkpoint(profile_dir / "state.sqlite")
+        for row in ckpt.all():
+            sections[row["section"]] = {"status": row["status"], "end_of_feed": row["status"] == "done" and row["has_next"] == 0,
+                                        "pages_replayed": row["pages"], "resumes": row["resumes"], "stalls": row["stalls"],
+                                        "recoveries": row["recoveries"]}
+        ckpt.close()
+    report = {
+        "profile": profile_dir.name,
+        "status": profile_status(reason, sum(counts.values())),
+        "complete": bool(sections) and all(s["end_of_feed"] for s in sections.values()),
+        "last_stop_reason": reason,
+        "last_run_id": run_id,
+        "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "profile_captured": (profile_dir / "profile.json").exists(),
+        "counts": counts,
+        "sections": sections,
+    }
+    tmp = profile_dir / "run_report.json.tmp"
+    tmp.write_text(json.dumps(report, indent=2))
+    os.replace(tmp, path)
+    return report

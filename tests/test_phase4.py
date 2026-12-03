@@ -265,3 +265,31 @@ def test_wait_quiet_stops_if_page_never_settles(monkeypatch):
             t.cancel()
     with pytest.raises(StopCrawl, match="kept sending"):
         asyncio.run(run())
+
+
+@pytest.mark.parametrize("reason,items,want", [
+    ("finished", 5, "ok"), ("finished", 0, "empty"), ("item cap reached", 5, "ok"),
+    ("guard: unavailable at https://x", 0, "unavailable"), ("guard: checkpoint at https://x", 3, "blocked"),
+    ("guard: unknown at https://x", 3, "blocked"), ("rate cap reached (120/hour, 300/day)", 3, "blocked"),
+    ("GraphQL errors in 0012.json.gz", 3, "blocked"), ("interrupted", 3, "ok"), (None, 0, "empty"),
+])
+def test_profile_status(reason, items, want):
+    from contrails.store import profile_status
+    assert profile_status(reason, items) == want
+
+
+def test_run_report_counts_from_jsonl_and_keeps_reason(tmp_path):
+    from contrails.store import write_run_report
+    Store(tmp_path).append("reels", [{"id": "a"}, {"id": "b"}])
+    ckpt = Checkpoint(tmp_path / "state.sqlite")
+    ckpt.save("reels", status="done", has_next=0, pages=4, items=999, resumes=1, stalls=2, recoveries=1)
+    ckpt.save("posts", status="running", has_next=1, pages=2)
+    ckpt.close()
+    r = write_run_report(tmp_path, "finished", "run1")
+    assert r["counts"] == {"reels": 2, "posts": 0, "photos": 0}  # from JSONL, not the checkpoint's items=999
+    assert r["sections"]["reels"] == {"status": "done", "end_of_feed": True, "pages_replayed": 4, "resumes": 1,
+                                      "stalls": 2, "recoveries": 1}
+    assert r["sections"]["posts"]["end_of_feed"] is False and r["complete"] is False and r["status"] == "ok"
+    r2 = write_run_report(tmp_path)  # reextract: keeps the last stop reason and run id
+    assert (r2["last_stop_reason"], r2["last_run_id"]) == ("finished", "run1")
+    assert json.loads((tmp_path / "run_report.json").read_text())["status"] == "ok"

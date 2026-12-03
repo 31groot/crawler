@@ -8,7 +8,7 @@ import yaml
 from playwright.async_api import BrowserContext, async_playwright
 
 from contrails.ratelimit import RunLog
-from contrails.store import rebuild
+from contrails.store import rebuild, write_run_report
 from contrails.resolver import FB, SECTIONS, normalize, on_home, section_url
 from contrails.worker import PageState, crawl_sections, read_state, session
 
@@ -110,7 +110,8 @@ def main(argv: list[str] | None = None) -> int:
         profile_dir = Path(cfg["output_dir"]) / key
         if not (profile_dir / "raw").is_dir():
             raise SystemExit(f"no raw captures in {profile_dir}")
-        print(json.dumps({"profile": key, **rebuild(profile_dir)}))
+        counts = rebuild(profile_dir)
+        print(json.dumps({"profile": key, **counts, "status": write_run_report(profile_dir)["status"]}))
         return 0
     if args.cmd == "crawl":
         for key in ("max_pages", "max_items", "max_actions", "dry_run"):
@@ -142,6 +143,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"interrupted; progress is checkpointed in {plan['checkpoint']}. Rerun the same command to resume.")
             return 130
         summary["totals"] = rebuild(profile_dir)  # items per JSONL file, rebuilt from raw (the source of truth)
+        summary["report"] = write_run_report(profile_dir, summary["reason"], log.run_id)["status"]
         print(json.dumps({"run_id": log.run_id, **summary}, indent=2))
         return 0 if summary["reason"] in ("finished", "item cap reached") else 1
 
