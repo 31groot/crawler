@@ -1,14 +1,16 @@
-"""Command-line entry point: login, check, crawl."""
+"""Command-line entry point: login, check, browse, crawl."""
 import argparse
 import asyncio
+import json
 from pathlib import Path
 
 import yaml
 from playwright.async_api import BrowserContext, async_playwright
 
-from contrails.worker import PageState, open_context, read_state
+from contrails.ratelimit import RunLog
+from contrails.resolver import FB, normalize, on_home, section_url
+from contrails.worker import PageState, crawl_section, read_state, session
 
-FB = "https://www.facebook.com/"
 LOGIN_TIMEOUT_S = 600
 
 
@@ -42,8 +44,7 @@ async def wait_until_closed(ctx: BrowserContext, timeout_s: float | None) -> Non
 
 async def login(cfg: dict, account: str, keep_open_s: int) -> PageState:
     """Open a headed browser and wait while the user logs in by hand. Never types credentials."""
-    async with async_playwright() as pw:
-        ctx = await open_context(pw, cfg, account, headless=False)
+    async with async_playwright() as pw, session(pw, cfg, account, headless=False) as ctx:
         page = ctx.pages[0] if ctx.pages else await ctx.new_page()
         await page.goto(FB)
         print(f"[{account}] Log in by hand in the browser window (waiting up to {LOGIN_TIMEOUT_S // 60} min)...")
@@ -54,40 +55,31 @@ async def login(cfg: dict, account: str, keep_open_s: int) -> PageState:
                 await page.wait_for_timeout(3000)  # let post-login redirects (or a checkpoint) settle
                 break
             await asyncio.sleep(1)
-        state = await read_state(page)
+        state = await read_state(page, cfg["guard"]["home"], on_home)
         if keep_open_s > 0:
             print(f"[{account}] {state.value}; window stays open {keep_open_s}s for warm-up (close it to finish early)")
             await wait_until_closed(ctx, keep_open_s)
-        await ctx.close()
         return state
+
+
+async def check(cfg: dict, account: str, headless: bool | None) -> PageState:
+    async with async_playwright() as pw, session(pw, cfg, account, headless=headless) as ctx:
+        page = ctx.pages[0] if ctx.pages else await ctx.new_page()
+        await page.goto(FB, wait_until="domcontentloaded")
+        await page.wait_for_timeout(3000)
+        return await read_state(page, cfg["guard"]["home"], on_home)
 
 
 async def browse(cfg: dict, account: str) -> None:
     """Open the persistent profile for manual use only: no navigation, no automated actions."""
-    async with async_playwright() as pw:
-        ctx = await open_context(pw, cfg, account, headless=False)
+    async with async_playwright() as pw, session(pw, cfg, account, headless=False) as ctx:
         print(f"[{account}] browser open for manual browsing; close the window when done")
         await wait_until_closed(ctx, None)
-        await ctx.close()
-
-
-async def check(cfg: dict, account: str, headless: bool | None) -> PageState:
-    async with async_playwright() as pw:
-        ctx = await open_context(pw, cfg, account, headless=headless)
-        page = ctx.pages[0] if ctx.pages else await ctx.new_page()
-        await page.goto(FB, wait_until="domcontentloaded")
-        await page.wait_for_timeout(3000)
-        state = await read_state(page)
-        await ctx.close()
-        return state
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="contrails")
     ap.add_argument("--config", action="append", default=[], help="extra YAML merged over config.yaml")
-    ap.add_argument("--max-pages", type=int)
-    ap.add_argument("--max-items", type=int)
-    ap.add_argument("--dry-run", action="store_true", default=None)
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name in ("login", "check", "browse"):
         p = sub.add_parser(name)
@@ -95,17 +87,38 @@ def main(argv: list[str] | None = None) -> int:
     sub.choices["login"].add_argument("--keep-open", type=int, default=0, metavar="SECONDS",
                                       help="after login, keep the window open this long for manual warm-up")
     sub.choices["check"].add_argument("--headless", action="store_true", default=None)
-    sub.add_parser("crawl").add_argument("url")
+    c = sub.add_parser("crawl")
+    c.add_argument("url")
+    c.add_argument("--section", choices=["reels"], default="reels")
+    c.add_argument("--account", help="default: the active account")
+    c.add_argument("--max-pages", type=int)
+    c.add_argument("--max-items", type=int, help="enforced from phase 3 (needs extractors)")
+    c.add_argument("--dry-run", action="store_true", default=None)
     args = ap.parse_args(argv)
 
     cfg = load_config(["config.yaml", *args.config])
-    for key in ("max_pages", "max_items", "dry_run"):
-        if getattr(args, key) is not None:
-            cfg["caps"][key] = getattr(args, key)
-
     if args.cmd == "crawl":
-        print(f"crawl {args.url} with caps {cfg['caps']}: not implemented until phase 1")
-        return 2
+        for key in ("max_pages", "max_items", "dry_run"):
+            if getattr(args, key) is not None:
+                cfg["caps"][key] = getattr(args, key)
+        try:
+            ref = normalize(args.url)
+        except ValueError as e:
+            raise SystemExit(str(e))
+        account = args.account or active_account(cfg)
+        plan = {"account": account, "profile": ref.key, "section": args.section,
+                "target": section_url(ref, args.section),
+                "raw_dir": str(Path(cfg["output_dir"]) / ref.key / "raw" / args.section),
+                "log": str(Path(cfg["logs_dir"]) / f"{account}.jsonl"), "caps": cfg["caps"]}
+        print(json.dumps(plan, indent=2))
+        if cfg["caps"]["dry_run"]:
+            print("dry run: browser not launched")
+            return 0
+        log = RunLog(Path(plan["log"]))
+        summary = asyncio.run(crawl_section(cfg, account, ref, args.section, cfg["caps"]["max_pages"], log))
+        print(json.dumps({"run_id": log.run_id, **summary}, indent=2))
+        return 0 if summary["reason"] == "page cap reached" else 1
+
     account = args.account or active_account(cfg)
     if args.cmd == "browse":
         asyncio.run(browse(cfg, account))

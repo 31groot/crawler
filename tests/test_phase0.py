@@ -12,7 +12,7 @@ from contrails.worker import PageState, classify
     ("https://www.facebook.com/", True, False, "You’re Temporarily Blocked", PageState.BLOCKED),
 ])
 def test_classify(url, cookie, pw, text, want):
-    assert classify(url, cookie, pw, text) is want
+    assert classify(url, cookie, pw, text, ["home feed"], True) is want
 
 
 def write(tmp_path, name, text):

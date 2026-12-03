@@ -19,3 +19,18 @@ caps:
   dry_run: false
 
 output_dir: output
+
+# Waits are between our own actions (navigation, scroll step); the browser's own requests are logged, not throttled.
+ratelimit:
+  min_wait_s: 3
+  max_wait_s: 10
+  median_wait_s: 4.5      # log-normal: most waits short, a few long; clipped to [min, max]
+  max_actions_per_hour: 120
+  max_actions_per_day: 600
+
+# English positive markers. A page showing none of them is "unknown" and stops the crawl.
+guard:
+  home: ["What's on your mind"]
+  reels: ["Reels"]
+
+logs_dir: logs
