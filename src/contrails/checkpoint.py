@@ -3,6 +3,15 @@ import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
+BLOCK_STATES = ("checkpoint", "login wall", "blocked")  # guard page states that mean the account is challenged
+
+
+def stop_kind(reason: str | None) -> str:
+    """'blocked' only for guard stops on a checkpoint, login wall or block page; every other stop is 'stopped'."""
+    r = (reason or "").lower()
+    return "blocked" if r.startswith("guard:") and any(f"guard: {s} at" in r for s in BLOCK_STATES) else "stopped"
+
+
 DEFAULTS = {"cursor": None, "has_next": 1, "pages": 0, "items": 0, "status": "new",
             "stalls": 0, "recoveries": 0, "resumes": 0, "updated_at": None}
 

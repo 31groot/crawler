@@ -270,8 +270,10 @@ def test_wait_quiet_stops_if_page_never_settles(monkeypatch):
 @pytest.mark.parametrize("reason,items,want", [
     ("finished", 5, "ok"), ("finished", 0, "empty"), ("item cap reached", 5, "ok"),
     ("guard: unavailable at https://x", 0, "unavailable"), ("guard: checkpoint at https://x", 3, "blocked"),
-    ("guard: unknown at https://x", 3, "blocked"), ("rate cap reached (120/hour, 300/day)", 3, "blocked"),
-    ("GraphQL errors in 0012.json.gz", 3, "blocked"), ("interrupted", 3, "ok"), (None, 0, "empty"),
+    ("guard: login wall at https://x", 3, "blocked"), ("guard: blocked at https://x", 3, "blocked"),
+    ("guard: unknown at https://x", 3, "ok"), ("rate cap reached (120/hour, 300/day)", 3, "ok"),
+    ("GraphQL errors in 0012.json.gz", 3, "ok"), ("idle gesture scroll triggered page GraphQL requests: ['X']", 3, "ok"),
+    ("interrupted", 3, "ok"), (None, 0, "empty"),
 ])
 def test_profile_status(reason, items, want):
     from contrails.store import profile_status
@@ -293,3 +295,25 @@ def test_run_report_counts_from_jsonl_and_keeps_reason(tmp_path):
     r2 = write_run_report(tmp_path)  # reextract: keeps the last stop reason and run id
     assert (r2["last_stop_reason"], r2["last_run_id"]) == ("finished", "run1")
     assert json.loads((tmp_path / "run_report.json").read_text())["status"] == "ok"
+
+
+@pytest.mark.parametrize("reason,want", [
+    ("guard: checkpoint at https://www.facebook.com/checkpoint/1", "blocked"),
+    ("guard: login wall at https://www.facebook.com/login", "blocked"),
+    ("guard: blocked at https://www.facebook.com/", "blocked"),
+    ("guard: unknown at https://www.facebook.com/x", "stopped"),
+    ("guard: unavailable at https://www.facebook.com/x", "stopped"),
+    ("rate cap reached (120/hour, 300/day)", "stopped"), ("action cap reached (12 actions)", "stopped"),
+    ("GraphQL errors in 0012.json.gz", "stopped"), ("page kept sending Q for 30.0s; not starting replays", "stopped"),
+    ("idle gesture scroll triggered page GraphQL requests: ['X']", "stopped"), (None, "stopped"),
+])
+def test_stop_kind(reason, want):
+    from contrails.checkpoint import stop_kind
+    assert stop_kind(reason) == want
+
+
+def test_stopped_section_resumes_from_cursor(tmp_path):
+    log, lim, ckpt, store = _env(tmp_path)
+    ckpt.save("reels", cursor="c2", has_next=1, status="stopped", pages=1)
+    src = FakeSource(store, PAGES)
+    assert _run(src, ckpt, lim, log) == "end of feed" and src.calls[0] == 2 and ckpt.get("reels")["resumes"] == 1

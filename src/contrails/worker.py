@@ -13,7 +13,7 @@ from urllib.parse import parse_qsl, urlencode
 from playwright.async_api import BrowserContext, Page, Playwright, async_playwright
 
 from contrails.capture import BLOCKED_TYPES, Capture, PageResult, strip_query
-from contrails.checkpoint import Checkpoint
+from contrails.checkpoint import Checkpoint, stop_kind
 from contrails.extractors import PAGINATION_QUERY, about_subpage_url
 from contrails.ratelimit import RateLimiter, RunLog, StopCrawl, percentile
 from contrails.resolver import FB, ProfileRef, on_home, on_profile, section_url
@@ -381,7 +381,7 @@ async def crawl_one(source, ckpt: Checkpoint, limiter: RateLimiter, log: RunLog,
     if st["status"] == "done":
         log("skip", section=section, why="already done")
         return "already done"
-    resume = st["cursor"] if st["status"] in ("running", "stalled", "blocked") and st["cursor"] else None
+    resume = st["cursor"] if st["status"] in ("running", "stalled", "stopped", "blocked") and st["cursor"] else None
     if resume:
         ckpt.save(section, resumes=st["resumes"] + 1)
         log("resume", section=section, pages_done=st["pages"])
@@ -469,7 +469,7 @@ async def crawl_sections(cfg: dict, account: str, ref: ProfileRef, sections: lis
         except StopCrawl as e:
             reason = str(e)
             if current:
-                ckpt.save(current, status="blocked")
+                ckpt.save(current, status=stop_kind(reason))  # "blocked" only for checkpoint/login/block pages
         except asyncio.CancelledError:
             reason = "interrupted"
             raise

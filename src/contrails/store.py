@@ -4,7 +4,7 @@ import os
 from datetime import datetime, timezone
 from pathlib import Path
 
-from contrails.checkpoint import Checkpoint
+from contrails.checkpoint import Checkpoint, stop_kind
 from contrails.extractors import (EXTRACTORS, extract_about, extract_links, extract_profile, load_responses,
                                   merge_about)
 
@@ -64,11 +64,12 @@ def rebuild(profile_dir: Path) -> dict[str, int]:
 
 
 def profile_status(reason: str | None, total_items: int) -> str:
-    """ok / empty / unavailable / blocked, from the last stop reason and the stored item count."""
+    """ok / empty / unavailable / blocked. 'blocked' only for guard stops on a checkpoint, login wall or
+    block page; other stops (caps, GraphQL errors, unknown pages) keep ok/empty and show in last_stop_reason."""
     r = (reason or "").lower()
-    if "unavailable" in r:
+    if r.startswith("guard: unavailable"):
         return "unavailable"
-    if r.startswith("guard:") or any(s in r for s in ("rate cap", "graphql errors", "http ")):
+    if stop_kind(reason) == "blocked":
         return "blocked"
     return "empty" if total_items == 0 else "ok"
 
