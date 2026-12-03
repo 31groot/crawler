@@ -134,7 +134,11 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         log = RunLog(Path(plan["log"]))
         caps = cfg["caps"]
-        summary = asyncio.run(crawl_sections(cfg, account, ref, sections, caps["max_pages"], caps["max_items"], log))
+        try:
+            summary = asyncio.run(crawl_sections(cfg, account, ref, sections, caps["max_pages"], caps["max_items"], log))
+        except KeyboardInterrupt:
+            print(f"interrupted; progress is checkpointed in {plan['checkpoint']}. Rerun the same command to resume.")
+            return 130
         summary["records"] = rebuild(profile_dir)  # raw is the source of truth
         print(json.dumps({"run_id": log.run_id, **summary}, indent=2))
         return 0 if summary["reason"] in ("finished", "item cap reached") else 1
