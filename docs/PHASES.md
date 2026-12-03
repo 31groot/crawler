@@ -7,7 +7,7 @@ Do one phase at a time. Each phase ends with a commit, a short summary, and a st
 | # | Phase | Status |
 |---|---|---|
 | 0 | Skeleton and manual login | done |
-| 1 | Raw capture, rate limiter, guard | not started |
+| 1 | Raw capture, rate limiter, guard | done |
 | 2 | Schema inspection (**stop for approval**) | not started |
 | 3 | Extractors, store, tests | not started |
 | 4 | Pagination, checkpoint, resume | not started |

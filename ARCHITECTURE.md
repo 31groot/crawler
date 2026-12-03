@@ -51,7 +51,8 @@ URL ─► Resolver ─► Job queue (profile, section) ─► Workers (1 per ac
      profile.json
      posts.jsonl reels.jsonl videos.jsonl photos.jsonl   # append-only, dedup by id
      media/<item_id>/...
-     raw/<section>/<n>.json                              # every captured response
+     raw/<section>/NNNN.json.gz | NNNN.html.gz           # every captured response, gzipped
+     raw/<section>/NNNN.meta.json                       # query name, doc_id, variables (no tokens)
    ```
 6. **Media pool**: plain HTTP downloads from the media CDN (fbcdn), which doesn't need login cookies, so it uses no account and can run highly concurrent. It must run soon after extraction because the signed URLs expire. ffmpeg merges DASH video and audio. yt-dlp is only a fallback.
 
@@ -102,3 +103,4 @@ The component boundaries stay the same, so these are backend swaps.
 ## Change log
 
 - 2026-12-03: initial architecture locked.
+- 2026-12-03: raw responses are gzipped on write (`NNNN.json.gz` for GraphQL, `NNNN.html.gz` for documents). The bytes inside are exactly as received, and GraphQL files may hold several JSON objects, one per line. `NNNN.meta.json` stays plain. The reason: one reels page was 6.7 MB raw. The Phase 1 captures were converted the same way.

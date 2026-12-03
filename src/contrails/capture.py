@@ -1,5 +1,6 @@
 """Save raw responses to disk before anything parses them, and log every request."""
 import asyncio
+import gzip
 import json
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
@@ -85,8 +86,8 @@ class Capture:
         except Exception as e:  # page navigated away before the body was read
             self.log("warning", what="body unavailable", url=strip_query(resp.url), error=str(e)[:200])
             return
-        name = f"{n:04d}.{'html' if kind == 'document' else 'body'}"
-        (self.dir / name).write_bytes(body)  # raw first, before any inspection
+        name = f"{n:04d}.{'html' if kind == 'document' else 'json'}.gz"
+        (self.dir / name).write_bytes(gzip.compress(body, compresslevel=6))  # raw first, before any inspection
         try:
             post = req.post_data
         except Exception:  # binary post body

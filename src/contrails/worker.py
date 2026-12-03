@@ -139,8 +139,25 @@ async def settle(page: Page, timeout_ms: int = 8000) -> None:
         pass
 
 
-async def human_scroll(page: Page, rng: random.Random) -> None:
-    await page.mouse.move(rng.randint(300, 900), rng.randint(200, 600), steps=rng.randint(5, 15))
+# True if nothing hoverable (link, button, media) is under the point.
+_EMPTY_AT = """([x, y]) => { const el = document.elementFromPoint(x, y);
+  return !el || !el.closest('a, [role=link], [role=button], video, img, [role=img], [aria-haspopup]'); }"""
+
+
+async def park_mouse(page: Page, rng: random.Random) -> bool:
+    """Move the mouse to an empty spot in the right gutter so scrolling never triggers hovercards."""
+    w, h = await page.evaluate("[innerWidth, innerHeight]")
+    for _ in range(12):
+        x, y = rng.randint(int(w * 0.85), w - 15), rng.randint(int(h * 0.25), int(h * 0.85))
+        if await page.evaluate(_EMPTY_AT, [x, y]):
+            await page.mouse.move(x, y, steps=rng.randint(5, 15))
+            return True
+    return False
+
+
+async def human_scroll(page: Page, rng: random.Random, log: RunLog) -> None:
+    if not await park_mouse(page, rng):
+        log("warning", what="no empty spot to park the mouse; scrolling from current position")
     for _ in range(rng.randint(3, 6)):
         await page.mouse.wheel(0, rng.randint(250, 650))
         await asyncio.sleep(rng.uniform(0.15, 0.6))
@@ -183,7 +200,7 @@ async def crawl_section(cfg: dict, account: str, ref: ProfileRef, section: str, 
 
             for pages in range(1, max_pages + 1):
                 await limiter.acquire("scroll", f"{section} page {pages}")
-                await human_scroll(page, rng)
+                await human_scroll(page, rng, log)
                 await settle(page)
                 await guard(page, log, markers[section], lambda u: on_profile(u, ref), PageState.PROFILE_OK)
                 cap.check()
