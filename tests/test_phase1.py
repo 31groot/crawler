@@ -91,7 +91,10 @@ def test_profile_lock_respects_live_chrome(tmp_path):
 
 def test_request_meta_strips_tokens():
     post = "av=100&__user=100&fb_dtsg=SECRET&lsd=X&fb_api_req_friendly_name=ProfileReelsQuery&doc_id=123&variables=%7B%22id%22%3A1%7D"
-    assert request_meta(post) == {"fb_api_req_friendly_name": "ProfileReelsQuery", "doc_id": "123", "variables": '{"id":1}'}
+    meta = request_meta(post)
+    assert meta == {"fb_api_req_friendly_name": "ProfileReelsQuery", "doc_id": "123", "variables": '{"id":1}',
+                    "form_keys": ["__user", "av", "doc_id", "fb_api_req_friendly_name", "fb_dtsg", "lsd", "variables"]}
+    assert "SECRET" not in str(meta)
     assert request_meta(None) == {}
 
 
@@ -144,3 +147,15 @@ def test_limiter_day_cap_ignores_older_than_a_day(tmp_path):
         asyncio.run(lim.acquire("scroll", "p1"))
     lim = _limiter_with_history(tmp_path, [90000] * 8)  # all older than 24h
     asyncio.run(lim.acquire("scroll", "p1"))
+
+
+@pytest.mark.parametrize("url,section,want", [
+    ("https://www.facebook.com/TinyTrouble3/reels/", "posts", "https://www.facebook.com/TinyTrouble3/"),
+    ("https://www.facebook.com/TinyTrouble3/reels/", "about", "https://www.facebook.com/TinyTrouble3/about"),
+    ("https://www.facebook.com/TinyTrouble3/reels/", "photos", "https://www.facebook.com/TinyTrouble3/photos"),
+    ("https://www.facebook.com/profile.php?id=42&sk=reels_tab", "posts", "https://www.facebook.com/profile.php?id=42"),
+    ("https://www.facebook.com/profile.php?id=42&sk=reels_tab", "about", "https://www.facebook.com/profile.php?id=42&sk=about"),
+    ("https://www.facebook.com/profile.php?id=42&sk=reels_tab", "photos", "https://www.facebook.com/profile.php?id=42&sk=photos"),
+])
+def test_section_urls(url, section, want):
+    assert section_url(normalize(url), section) == want

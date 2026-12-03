@@ -32,5 +32,8 @@ ratelimit:
 guard:
   home: ["What's on your mind"]
   reels: ["Reels"]
+  posts: ["Posts", "Intro"]
+  about: ["About"]
+  photos: ["Photos"]
 
 logs_dir: logs

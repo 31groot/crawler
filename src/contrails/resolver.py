@@ -31,12 +31,17 @@ def normalize(url: str) -> ProfileRef:
     return ProfileRef(key=parts[0], vanity=parts[0])
 
 
+# section -> (path after /<vanity>/, sk= value for profile.php); posts live on the profile root
+SECTIONS = {"posts": ("", None), "reels": ("reels/", "reels_tab"), "about": ("about", "about"), "photos": ("photos", "photos")}
+
+
 def section_url(ref: ProfileRef, section: str) -> str:
-    if section != "reels":
-        raise ValueError(f"section {section!r} not supported until phase 4")
+    if section not in SECTIONS:
+        raise ValueError(f"unknown section {section!r}; known: {', '.join(SECTIONS)}")
+    path, sk = SECTIONS[section]
     if ref.vanity:
-        return f"{FB}/{ref.vanity}/reels/"
-    return f"{FB}/profile.php?id={ref.numeric_id}&sk=reels_tab"
+        return f"{FB}/{ref.vanity}/{path}"
+    return f"{FB}/profile.php?id={ref.numeric_id}" + (f"&sk={sk}" if sk else "")
 
 
 def on_profile(url: str, ref: ProfileRef) -> bool:

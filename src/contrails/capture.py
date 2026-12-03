@@ -16,7 +16,10 @@ KEEP_FIELDS = ("fb_api_req_friendly_name", "doc_id", "variables")  # drops fb_dt
 def request_meta(post_data: str | None) -> dict:
     """Keep only what identifies the query. Session tokens never reach the output folder."""
     q = parse_qs(post_data or "")
-    return {k: q[k][0] for k in KEEP_FIELDS if k in q}
+    meta = {k: q[k][0] for k in KEEP_FIELDS if k in q}
+    if q:
+        meta["form_keys"] = sorted(q)  # names only, as evidence for in-page replay; values never saved
+    return meta
 
 
 def top_level_errors(body: bytes) -> list:

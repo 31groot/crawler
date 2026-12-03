@@ -8,7 +8,7 @@ import yaml
 from playwright.async_api import BrowserContext, async_playwright
 
 from contrails.ratelimit import RunLog
-from contrails.resolver import FB, normalize, on_home, section_url
+from contrails.resolver import FB, SECTIONS, normalize, on_home, section_url
 from contrails.worker import PageState, crawl_section, read_state, session
 
 LOGIN_TIMEOUT_S = 600
@@ -89,7 +89,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.choices["check"].add_argument("--headless", action="store_true", default=None)
     c = sub.add_parser("crawl")
     c.add_argument("url")
-    c.add_argument("--section", choices=["reels"], default="reels")
+    c.add_argument("--section", choices=list(SECTIONS), default="reels")
     c.add_argument("--account", help="default: the active account")
     c.add_argument("--max-pages", type=int)
     c.add_argument("--max-items", type=int, help="enforced from phase 3 (needs extractors)")
