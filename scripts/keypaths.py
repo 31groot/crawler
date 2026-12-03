@@ -66,20 +66,29 @@ def viewer_identity(path: Path) -> list[str]:
 
 
 def merge(results: list[dict]) -> dict:
-    """Merge deferred {path, data} chunks into the root result's data."""
+    """Merge chunks into the root result's data: $defer$ chunks update the object at `path`,
+    $stream$ chunks fill list slot path[-1] (appending when it is the next index)."""
     roots = [r for r in results if not r.get("path")]
     root = json.loads(json.dumps(roots[0].get("data") or {})) if roots else {}
     for r in results:
         if not r.get("path") or not isinstance(r.get("data"), dict):
             continue
+        *parents, last = r["path"]
         node = root
         try:
-            for step in r["path"]:
+            for step in parents:
                 node = node[step]
         except (KeyError, IndexError, TypeError):
             continue
-        if isinstance(node, dict):
-            node.update(r["data"])
+        if isinstance(node, list) and isinstance(last, int) and last == len(node):
+            node.append(json.loads(json.dumps(r["data"])))
+        elif isinstance(node, (list, dict)):
+            try:
+                target = node[last]
+            except (KeyError, IndexError, TypeError):
+                continue
+            if isinstance(target, dict):
+                target.update(r["data"])
     return root
 
 
