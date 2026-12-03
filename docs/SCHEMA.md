@@ -174,7 +174,8 @@ Tile `profile_tile_section_type = "PHOTOS"` → `…profile_tile_views.nodes[].v
 **Verified on the rich profile (2026-12-03):** bio, cover photo, verified badge (`true`), and the About details and contact sub-pages (§3). Fixtures `tests/fixtures/rich_*.html.gz` and tests cover them.
 
 **Still UNVERIFIED** (no captured sample yet):
-- **Multi-photo, link, shared and text-only posts.** Single-photo posts are verified (§5b, low-res only). Other attachment types are stored as `{type, id, unverified: true}`.
+- **Album (multi-photo) posts:** seen once (`digitalsophiaaa` `raw/posts/0038.json.gz`, style `StoryAttachmentAlbumStyleRenderer`, photos under `styles.attachment.all_subattachments`), but **not yet inspected or extracted**.
+- **Link, shared and text-only posts.** Single-photo posts are verified (§5b, low-res only). Other attachment types are stored as `{type, id, unverified: true}`.
 - **Friend count.** Both captured profiles are in professional mode and show only followers and following, as rounded strings. A personal profile's friends count is unseen.
 - **Photos pagination** (§6). The sample has 1 photo, and the rich profile's photos tab wasn't captured.
 - **Videos tab.** Neither profile has one.
