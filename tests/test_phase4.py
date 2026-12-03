@@ -421,3 +421,13 @@ def test_run_report_covers_unchecked_sections_about_and_media(tmp_path):
     assert r["sections"]["about"]["raw_files"] == 1 and r["complete"] is False
     assert r["about"] == {"bio": True, "fields": 2, "links": 1, "cover_photo": False}
     assert r["media"] == {"files": 3, "ok": 2, "missing": 1, "low_res": 1, "bytes": 15}
+
+
+def test_limiter_stops_when_disk_is_nearly_full(tmp_path, monkeypatch):
+    import contrails.ratelimit as rl
+    monkeypatch.setattr(rl, "free_space_gb", lambda p: 0.4)
+    log = RunLog(tmp_path / "log.jsonl")
+    lim = RateLimiter({"min_wait_s": 3, "max_wait_s": 10, "median_wait_s": 4.5, "max_actions_per_hour": 10_000,
+                       "max_actions_per_day": 10_000}, log, random.Random(1), _no_sleep, min_free=(tmp_path, 1.0))
+    with pytest.raises(StopCrawl, match="disk space low"):
+        asyncio.run(lim.acquire("navigate", "x"))

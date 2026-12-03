@@ -25,7 +25,7 @@ def offline(monkeypatch):
 def test_best_dash_picks_highest_bandwidth_video_and_audio():
     raw = gzip.decompress((FX / "reels_0011.json.gz").read_bytes())
     m = extract_reels(decode("x", raw)[0][1])[0]["media"][0]
-    v, a = media.best_dash(m["dash_manifest"])
+    v, a, bw = media.best_dash(m["dash_manifest"])
     assert v.startswith("https://") and a.startswith("https://") and v != a
     assert media.best_dash(None) is None and media.best_dash("<not xml") is None
 
@@ -133,3 +133,43 @@ def test_low_res_only_source_is_flagged(tmp_path):
     asyncio.run(run())
     (entry,) = [json.loads(line) for line in (tmp_path / "media_index.jsonl").read_text().splitlines()]
     assert entry["low_res"] is True and entry["status"] == "ok"
+
+
+def test_estimate_and_low_disk_guard(tmp_path, monkeypatch):
+    _profile(tmp_path)
+    est = media.estimate(tmp_path)
+    assert est["files_to_download"] == 5 and est["videos"] == 2  # link post has no source; v1 DASH, v2 progressive
+    assert est["videos_without_estimate"] == 2  # duration_s missing in these test records
+
+    class Usage:
+        free = 0.5e9
+    monkeypatch.setattr(media.shutil, "disk_usage", lambda p: Usage)
+
+    async def run():
+        handler = lambda r: (_ for _ in ()).throw(AssertionError("must not download when the disk is full"))
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+            return await media.download_all(tmp_path, client=c, min_free_gb=1.0)
+    s = asyncio.run(run())
+    assert s["ok"] == 0
+    index = [json.loads(line) for line in (tmp_path / "media_index.jsonl").read_text().splitlines()]
+    assert all("disk space low" in r["reason"] for r in index if r["status"] == "missing" and r["media_id"] != "L")
+
+
+def test_disk_full_while_writing_is_recorded_not_raised(tmp_path, monkeypatch):
+    (tmp_path / "photos.jsonl").write_text(json.dumps({"id": "p", "media": [
+        {"type": "photo", "id": "p", "url": "https://cdn.test/x"}]}) + "\n")
+    real_open = Path.open
+
+    def full_disk(self, mode="r", *a, **k):
+        if "w" in mode and self.name.endswith(".part"):
+            raise OSError(28, "No space left on device")
+        return real_open(self, mode, *a, **k)
+    monkeypatch.setattr(Path, "open", full_disk)
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200, content=b"x"))) as c:
+            return await media.download_all(tmp_path, client=c)
+    s = asyncio.run(run())
+    assert s["missing"] == 1
+    (entry,) = [json.loads(line) for line in (tmp_path / "media_index.jsonl").read_text().splitlines()]
+    assert "No space left on device" in entry["reason"] and not list(tmp_path.rglob("*.part"))

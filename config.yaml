@@ -17,6 +17,7 @@ caps:
   max_pages: 3
   max_items: 50
   max_actions: 40
+  min_free_gb: 1.0     # crawl and media stop cleanly below this much free disk
   dry_run: false
 
 output_dir: output

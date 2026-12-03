@@ -125,7 +125,13 @@ class Capture:
             self.log("warning", what="body unavailable", url=strip_query(resp.url), error=str(e)[:200])
             return
         name = f"{n:04d}.{'html' if kind == 'document' else 'json'}.gz"
-        (self.dir / name).write_bytes(gzip.compress(body, compresslevel=6))  # raw first, before any inspection
+        try:
+            (self.dir / name).write_bytes(gzip.compress(body, compresslevel=6))  # raw first, before any inspection
+        except OSError as e:  # e.g. disk full: never lose a capture silently, stop the crawl instead
+            (self.dir / name).unlink(missing_ok=True)
+            self.log("warning", what="raw save failed", file=name, error=str(e)[:200])
+            self.stop_reason = self.stop_reason or f"raw save failed for {name}: {e.strerror or e}"
+            return
         try:
             post = req.post_data
         except Exception:  # binary post body

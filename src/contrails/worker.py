@@ -460,7 +460,8 @@ async def crawl_sections(cfg: dict, account: str, ref: ProfileRef, sections: lis
                          max_items: int, log: RunLog, max_actions: int | None = None) -> dict:
     """Headed crawl of the given sections, in order, resuming from output/<key>/state.sqlite."""
     rng = random.Random()
-    limiter = RateLimiter(cfg["ratelimit"], log, rng, max_run_actions=max_actions)
+    limiter = RateLimiter(cfg["ratelimit"], log, rng, max_run_actions=max_actions,
+                          min_free=(Path(cfg["output_dir"]), float(cfg["caps"].get("min_free_gb", 1.0))))
     profile_dir = Path(cfg["output_dir"]) / ref.key
     cap = Capture(profile_dir, log)
     ckpt = Checkpoint(profile_dir / "state.sqlite")

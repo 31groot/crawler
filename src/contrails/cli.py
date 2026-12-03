@@ -2,12 +2,13 @@
 import argparse
 import asyncio
 import json
+import shutil
 from pathlib import Path
 
 import yaml
 from playwright.async_api import BrowserContext, async_playwright
 
-from contrails.media import download_all
+from contrails.media import download_all, estimate
 from contrails.ratelimit import RunLog
 from contrails.store import rebuild, write_run_report
 from contrails.resolver import FB, SECTIONS, normalize, on_home, section_url
@@ -114,7 +115,11 @@ def main(argv: list[str] | None = None) -> int:
         if not (profile_dir / "raw").is_dir():
             raise SystemExit(f"no raw captures in {profile_dir}")
         if args.cmd == "media":
-            print(json.dumps({"profile": key, **asyncio.run(download_all(profile_dir))}))
+            min_free = float(cfg["caps"].get("min_free_gb", 1.0))
+            print(json.dumps({"profile": key, "estimate": estimate(profile_dir),
+                              "free_gb": round(shutil.disk_usage(profile_dir).free / 1e9, 2)}), flush=True)
+            print(json.dumps({"profile": key, **asyncio.run(download_all(profile_dir, min_free_gb=min_free))}))
+            write_run_report(profile_dir)  # refresh the report's media summary
             return 0
         counts = rebuild(profile_dir)
         print(json.dumps({"profile": key, **counts, "status": write_run_report(profile_dir)["status"]}))

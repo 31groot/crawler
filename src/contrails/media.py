@@ -36,10 +36,11 @@ class Job:
     dest: Path
     sources: list[tuple] = field(default_factory=list)  # ("dash", video_url, audio_url) | ("file", url) | ("ytdlp", url)
     low_res: bool = False  # only a reduced-size URL exists (photo posts; SCHEMA.md §5b)
+    est_bytes: int | None = None  # DASH bitrate x duration, for the pre-download estimate
 
 
-def best_dash(manifest_xml: str | None) -> tuple[str, str] | None:
-    """(best video BaseURL, best audio BaseURL) by bandwidth from an inline MPD, or None."""
+def best_dash(manifest_xml: str | None) -> tuple[str, str, int] | None:
+    """(best video BaseURL, best audio BaseURL, their combined bandwidth in bit/s) from an inline MPD, or None."""
     if not manifest_xml:
         return None
     try:
@@ -58,7 +59,7 @@ def best_dash(manifest_xml: str | None) -> tuple[str, str] | None:
             if bw > best.get(kind, (-1, ""))[0]:
                 best[kind] = (bw, base.text.strip())
     if "video" in best and "audio" in best:
-        return best["video"][1], best["audio"][1]
+        return best["video"][1], best["audio"][1], best["video"][0] + best["audio"][0]
     return None
 
 
@@ -88,13 +89,15 @@ def plan(profile_dir: Path) -> list[Job]:
                 folder = media_dir / str(r["id"])
                 if m.get("type") == "video":
                     sources: list[tuple] = []
+                    est = None
                     if dash := best_dash(m.get("dash_manifest")):
-                        sources.append(("dash", *dash))
+                        sources.append(("dash", dash[0], dash[1]))
+                        est = int(dash[2] / 8 * (m.get("duration_s") or 0)) or None
                     q = {p["quality"]: p["url"] for p in m.get("progressive") or []}
                     sources += [("file", q[k]) for k in ("HD", "SD") if q.get(k)]
                     if m.get("url"):
                         sources.append(("ytdlp", m["url"]))
-                    add(Job(kind, r["id"], "video", m["id"], folder / f"{m['id']}.mp4", sources))
+                    add(Job(kind, r["id"], "video", m["id"], folder / f"{m['id']}.mp4", sources, est_bytes=est))
                     if m.get("thumbnail"):
                         add(Job(kind, r["id"], "thumbnail", m["id"], folder / f"{m['id']}_thumb.jpg", [("file", m["thumbnail"])]))
                 elif m.get("type") == "photo" and m.get("url"):
@@ -161,11 +164,23 @@ def _ytdlp() -> str | None:
     return str(venv) if venv.exists() else shutil.which("yt-dlp")
 
 
-async def run_job(client: httpx.AsyncClient, job: Job) -> dict:
+def estimate(profile_dir: Path) -> dict:
+    """What is still to download, before downloading: file count and a size estimate from DASH bitrates."""
+    pending = {j.dest: j for j in plan(profile_dir) if j.sources and not (j.dest.exists() and j.dest.stat().st_size > 0)}
+    videos = [j for j in pending.values() if j.role == "video"]
+    known = [j.est_bytes for j in videos if j.est_bytes]
+    return {"files_to_download": len(pending), "videos": len(videos),
+            "estimated_video_mb": round(sum(known) / 1e6), "videos_without_estimate": len(videos) - len(known)}
+
+
+async def run_job(client: httpx.AsyncClient, job: Job, min_free_gb: float = 0.0) -> dict:
     entry = {"item_kind": job.item_kind, "item_id": job.item_id, "role": job.role, "media_id": job.media_id,
              "file": str(job.dest.relative_to(job.dest.parents[2]))}
     if job.dest.exists() and job.dest.stat().st_size > 0:
         return {**entry, "status": "ok", "bytes": job.dest.stat().st_size, "source": "already on disk"}
+    free_gb = shutil.disk_usage(job.dest.parents[2]).free / 1e9
+    if job.sources and free_gb < min_free_gb:
+        return {**entry, "status": "missing", "reason": f"skipped: disk space low ({free_gb:.2f} GB free, minimum {min_free_gb} GB)"}
     reasons = []
     for src in job.sources:
         try:
@@ -192,10 +207,15 @@ async def run_job(client: httpx.AsyncClient, job: Job) -> dict:
             return {**entry, "status": "ok", "bytes": size, "source": src[0] if src[0] != "file" else "cdn"}
         except Missing as e:
             reasons.append(f"{src[0]}: {e}")
+        except OSError as e:  # e.g. disk full while writing: record it, never crash the whole run
+            for leftover in job.dest.parent.glob(job.dest.name + "*.part") if job.dest.parent.exists() else []:
+                leftover.unlink(missing_ok=True)
+            reasons.append(f"{src[0]}: write failed: {e.strerror or e}")
     return {**entry, "status": "missing", "reason": "; ".join(reasons) or "no downloadable source in the record"}
 
 
-async def download_all(profile_dir: Path, concurrency: int = CONCURRENCY, client: httpx.AsyncClient | None = None) -> dict:
+async def download_all(profile_dir: Path, concurrency: int = CONCURRENCY, client: httpx.AsyncClient | None = None,
+                       min_free_gb: float = 0.0) -> dict:
     jobs = plan(profile_dir)
     unique: dict[Path, Job] = {}
     for j in jobs:  # one download per file; a full-size source beats a low-res one for the same file
@@ -208,7 +228,7 @@ async def download_all(profile_dir: Path, concurrency: int = CONCURRENCY, client
 
     async def one(job: Job) -> dict:
         async with sem:
-            return await run_job(client, job)
+            return await run_job(client, job, min_free_gb)
 
     try:
         done = dict(zip(unique, await asyncio.gather(*(one(j) for j in unique.values()))))
