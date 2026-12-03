@@ -122,5 +122,6 @@ class Capture:
     def _on_failed(self, req: Request) -> None:
         if req.resource_type in BLOCKED_TYPES or not req.url.startswith("http"):
             return  # our own blocking, counted in self.blocked
+        self.requests += 1
         self.log("request", method=req.method, rtype=req.resource_type, url=strip_query(req.url),
                  status=None, failure=req.failure)
