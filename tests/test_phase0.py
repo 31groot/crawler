@@ -38,3 +38,23 @@ def test_two_active_accounts_without_proxies_refused(tmp_path):
     two = BASE.replace("b, active: false", "b, active: true")
     with pytest.raises(SystemExit, match="proxy"):
         load_config([write(tmp_path, "c.yaml", two)])
+
+
+class FakeCtx:
+    def __init__(self, pages):
+        self.pages = pages
+
+    def on(self, event, cb):
+        pass
+
+
+def test_wait_until_closed_returns_when_window_closed():
+    import asyncio
+    from contrails.cli import wait_until_closed
+    asyncio.run(asyncio.wait_for(wait_until_closed(FakeCtx([]), None), 2))
+
+
+def test_wait_until_closed_times_out():
+    import asyncio
+    from contrails.cli import wait_until_closed
+    asyncio.run(asyncio.wait_for(wait_until_closed(FakeCtx(["page"]), 1.5), 4))
