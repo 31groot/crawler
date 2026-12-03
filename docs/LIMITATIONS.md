@@ -4,7 +4,7 @@ Running list, folded into the README in Phase 9.
 
 - **Block detection is English-only phrase matching** (`worker.BLOCK_PHRASES`). An account set to another language, or new wording from Meta, would be missed. Checkpoint and login detection use the URL and cookies, so they don't depend on language.
 - **Single IP, no proxies:** only one account crawls at a time. The others are standby, so throughput is one account's safe rate.
-- **`--max-items` is checked between scroll steps.** One scroll can return several items, so a run can end a few items past the cap.
+- **`--max-items` can overshoot by up to one page.** The cap is checked between pages, and a page arrives whole: up to 10 reels (`count=10`) or 3 posts (`count=3`) per request, and the first HTML page can carry 10 more. So a run stops at most one page past the cap. All captured items are kept, because raw responses are never trimmed.
 - **Raw responses can contain the viewing demo account's own identity** (name, ID) inside Facebook's JSON. Request tokens (`fb_dtsg`, `lsd`, `__user`, `av`) are stripped from `*.meta.json`, but response bodies are saved untouched. They are to be scrubbed before delivery (Phase 9).
 - **Guard markers are English-only** (`guard:` in config.yaml). If a marker is missing or Facebook changes the wording, the guard reports "unknown" and stops the crawl. This fails safe, but the run is lost.
 - **Routing every request to block media disables Chrome's HTTP cache** for the crawl session.
